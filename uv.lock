@@ -299,7 +299,7 @@ telegram = [
 [package.dev-dependencies]
 dev = [
     { name = "ambot-inlinectl" },
-    { name = "nonebot-plugin-orm", extra = ["default"] },
+    { name = "nonebot-plugin-orm" },
     { name = "py-spy" },
     { name = "pyright" },
     { name = "pytest" },
@@ -1999,7 +1999,7 @@ wheels = [
 
 [[package]]
 name = "nonebot-plugin-orm"
-version = "0.8.3"
+version = "0.8.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "alembic" },
@@ -2007,17 +2007,12 @@ dependencies = [
     { name = "importlib-resources", marker = "python_full_version < '3.12'" },
     { name = "nonebot-plugin-localstore" },
     { name = "nonebot2" },
-    { name = "sqlalchemy" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9c/70/06e8fffd9b7f88513507e0455806bc772dfbf150eafee10474dad7f5110f/nonebot_plugin_orm-0.8.3.tar.gz", hash = "sha256:c51918f6d39761c5e78185f58745dec888b95a7795b77c345bf97f08406f878d", size = 26491, upload-time = "2026-01-01T11:40:52.285Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/ce/abffce111b2d9afd050279f15931fb83260c2244990c9df3a18e1ca1aea7/nonebot_plugin_orm-0.8.4.tar.gz", hash = "sha256:724737ffa23c7c959ab5687eb27f8c02e8167fd0efef1c1b09e5ef84da0e927b", size = 26337, upload-time = "2026-10-22T05:39:35.446Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3d/ce/b14c6b5ced478403b7e7aaab24944e3071ca0bb30f62bb9c150a92800bb6/nonebot_plugin_orm-0.8.3-py3-none-any.whl", hash = "sha256:d64f01500a0eca1e25502347923fa54d0bff3cbe2531720adc1b0f485cd2d701", size = 31770, upload-time = "2026-01-01T11:40:50.854Z" },
-]
-
-[package.optional-dependencies]
-default = [
-    { name = "sqlalchemy", extra = ["aiosqlite"] },
+    { url = "https://files.pythonhosted.org/packages/32/b0/b1693461f1dc69524585e9a804e9882da9ee1af8353c00d6bd58f7fffd5f/nonebot_plugin_orm-0.8.4-py3-none-any.whl", hash = "sha256:9d96ed0e9204dce46eeb4003c122e724a00f287116394d269cc4089e03c1d2f9", size = 31759, upload-time = "2026-10-22T05:39:34.037Z" },
 ]
 
 [[package]]
@@ -3032,10 +3027,8 @@ wheels = [
 ]
 
 [package.optional-dependencies]
-aiosqlite = [
-    { name = "aiosqlite" },
+asyncio = [
     { name = "greenlet" },
-    { name = "typing-extensions" },
 ]
 
 [[package]]

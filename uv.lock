@@ -358,7 +358,7 @@ dev = [
 
 [[package]]
 name = "amrita-core"
-version = "1.4.0"
+version = "1.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -375,9 +375,9 @@ dependencies = [
     { name = "pytz" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/11/a4be735c192cb825eb8a2eb110a671929d7193a458b994941cea601cbd5f/amrita_core-1.4.0.tar.gz", hash = "sha256:b0331b24df878482c79b97c9297ad0e51d572a61e1e5c7182b96e385fb7131a6", size = 247823, upload-time = "2026-11-07T06:12:45.785Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/39/03/2e7921088e19531bb68d15eb280e7f5a1cc8a9979c0a25bcc44b48ece409/amrita_core-1.6.0.tar.gz", hash = "sha256:5950c08cee5ca23f585d7e303912285bf0e0c4c17698d9af5806067a1a15bb05", size = 252818, upload-time = "2026-11-24T03:40:55.563Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/e0/1bb8fa4f4ba5254d742da349d3a9b1e819047869b1f35c560ce8fe765c0f/amrita_core-1.4.0-py3-none-any.whl", hash = "sha256:320a31dd954ca5c58555ba9badb3203aa5a5eba2ffbfec1a4abfabfd69a364f3", size = 190417, upload-time = "2026-11-07T06:12:44.118Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/01/72c551401b1ef7e8a97086db476d08766c490e9d7318be852674dc08745c/amrita_core-1.6.0-py3-none-any.whl", hash = "sha256:070f47ed2fa17669518ef6f08a49439df284df6e6e778f02f25b6e827e9cdbb4", size = 194361, upload-time = "2026-11-24T03:40:54.63Z" },
 ]
 
 [[package]]

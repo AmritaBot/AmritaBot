@@ -1,8 +1,9 @@
-"""验证 ``/lp.user.permission`` 的参数下限按操作类型分流（list/check 两参数即可）。"""
+"""验证 ``/lp.user.permission`` 的参数分流、只读不回写与被拒指令不落库。"""
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -40,12 +41,14 @@ class _FakeMatcher:
 
 
 class _FakeStore:
-    """替身存储：固定返回一个持有若干权限节点的用户。"""
+    """替身存储：记录读写次数与写回数据，便于断言副作用。"""
 
     def __init__(self) -> None:
+        self.reads: int = 0
         self.updated: list[object] = []
 
     async def get_member_permission(self, member_id: str, type: str):
+        self.reads += 1
         return SimpleNamespace(
             member_id=member_id,
             type=type,
@@ -56,10 +59,18 @@ class _FakeStore:
         self.updated.append(data)
 
 
-def _run_with_args(args: tuple[str, ...]) -> list[object]:
-    """以给定参数调用处理器，返回其 finish 输出的消息列表。"""
-    import importlib
+class _RunResult:
+    def __init__(self, sent: list[object], store: _FakeStore) -> None:
+        self.sent = sent
+        self.store = store
 
+    @property
+    def text(self) -> str:
+        return "".join(str(item) for item in self.sent)
+
+
+def _run_with_args(args: tuple[str, ...]) -> _RunResult:
+    """以给定参数调用处理器，返回输出与替身存储的读写痕迹。"""
     lp_user = importlib.import_module("amrita.plugins.perm.commands.lp_user")
     matcher = _FakeMatcher()
     store = _FakeStore()
@@ -72,64 +83,81 @@ def _run_with_args(args: tuple[str, ...]) -> list[object]:
 
     with pytest.raises(FinishedException):
         asyncio.run(_run())
-    return matcher.sent
+    return _RunResult(matcher.sent, store)
 
 
 def test_list_only_needs_member_id_and_operation():
     """``<用户ID> list`` 两个参数就够，不应被判成参数不足。"""
-    sent = _run_with_args(("1253174334", "list"))
+    result = _run_with_args(("1253174334", "list"))
 
-    text = "".join(str(item) for item in sent)
-    assert "参数不足" not in text
-    assert "用户权限列表" in text
+    assert "参数不足" not in result.text
+    assert "用户权限列表" in result.text
 
 
-def test_two_args_ambiguous_op_reports_unknown_operation():
-    """未知操作仍走两参数下限，报错落在操作类型而不是参数不足。"""
-    sent = _run_with_args(("1253174334", "whatever"))
+def test_list_does_not_write_back():
+    """只读操作不回写：避免用读取时的快照覆盖并发更新。"""
+    result = _run_with_args(("1253174334", "list"))
 
-    text = "".join(str(item) for item in sent)
-    assert "参数不足" not in text
-    assert "不支持的操作类型" in text
+    assert result.store.updated == []
+
+
+def test_check_does_not_write_back():
+    result = _run_with_args(("1253174334", "check", "lp.user"))
+
+    assert "持有该权限" in result.text
+    assert result.store.updated == []
+
+
+def test_unknown_operation_skips_storage_entirely():
+    """被拒绝的指令不读存储，也就不会隐式创建成员权限行。"""
+    result = _run_with_args(("1253174334", "whatever"))
+
+    assert "不支持的操作类型" in result.text
+    assert result.store.reads == 0
+    assert result.store.updated == []
 
 
 def test_missing_operand_still_reports_insufficient_params():
-    sent = _run_with_args(("1253174334",))
+    result = _run_with_args(("1253174334",))
 
-    assert "参数不足" in "".join(str(item) for item in sent)
+    assert "参数不足" in result.text
+    assert result.store.reads == 0
 
 
 def test_del_without_node_asks_for_node():
-    sent = _run_with_args(("1253174334", "del"))
+    result = _run_with_args(("1253174334", "del"))
 
-    assert "请指定权限节点" in "".join(str(item) for item in sent)
+    assert "请指定权限节点" in result.text
+    assert result.store.reads == 0
 
 
 def test_set_without_value_asks_for_boolean_value():
-    sent = _run_with_args(("1253174334", "set", "lp.admin"))
+    result = _run_with_args(("1253174334", "set", "lp.admin"))
 
-    assert "值必须是 true/false" in "".join(str(item) for item in sent)
-
-
-def test_set_with_full_args_writes_back():
-    sent = _run_with_args(("1253174334", "set", "lp.admin", "true"))
-
-    text = "".join(str(item) for item in sent)
-    assert "已设置 lp.admin : true" in text
+    assert "值必须是 true/false" in result.text
+    assert result.store.reads == 0
 
 
-def test_stub_does_not_leak_into_module_export():
-    """打桩只作用于模块内引用，模块原有的 PermissionStorage 仍是真类。"""
-    import importlib
+def test_set_with_full_args_persists_value():
+    """成功提示之外，必须真的把新值写回存储。"""
+    result = _run_with_args(("1253174334", "set", "lp.admin", "true"))
 
-    lp_user = importlib.import_module("amrita.plugins.perm.commands.lp_user")
-    assert lp_user.PermissionStorage.__module__ == "amrita.plugins.perm.models"
+    assert "已设置 lp.admin : true" in result.text
+    assert len(result.store.updated) == 1
+    persisted = result.store.updated[0]
+    assert persisted.permissions["lp.admin"] is True
+
+
+def test_del_persists_removal():
+    result = _run_with_args(("1253174334", "del", "lp.user"))
+
+    assert "已删除权限节点 lp.user" in result.text
+    assert len(result.store.updated) == 1
+    assert "lp.user" not in result.store.updated[0].permissions
 
 
 def test_permission_usage_does_not_advertise_unimplemented_add():
     """usage 与 match 分支对齐：permission 子命令不再宣称支持 add。"""
-    import importlib
-
     lp_user = importlib.import_module("amrita.plugins.perm.commands.lp_user")
     usages: list[str] = []
     for matcher in lp_user.command.matchers:
@@ -140,3 +168,5 @@ def test_permission_usage_does_not_advertise_unimplemented_add():
     assert perm_usage
     assert all("add" not in u for u in perm_usage)
     assert all("del|set|check|list" in u for u in perm_usage)
+    # 权限节点对 list 是可选的，文案不该标成必填
+    assert all("[权限节点]" in u for u in perm_usage)

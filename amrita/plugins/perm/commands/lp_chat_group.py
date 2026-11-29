@@ -32,7 +32,9 @@ async def lp_group_permission(
 
     if len(args_list) < 2:
         await matcher.finish(
-            "❌ 参数不足，需要：群号 操作 [权限节点] [值]\n/lp.chat_group.permission <群号> <操作:del|set|check|list> <权限节点> [值]"
+            "❌ 参数不足，需要：群号 操作 [权限节点] [值]\n"
+            "/lp.chat_group.permission <群号> <操作:del|set|check|list> [权限节点] [值]\n"
+            "其中 list 只需 <群号> list"
         )
 
     platform = env.scope.platform if env is not None else DEFAULT_PLATFORM
@@ -41,6 +43,14 @@ async def lp_group_permission(
     target = args_list[2] if len(args_list) >= 3 else ""
     value = args_list[3] if len(args_list) >= 4 else ""
 
+    # 先校验操作与必填参数再读存储，被拒绝的指令不落库
+    if operation not in ("del", "set", "check", "list"):
+        await matcher.finish("❌ 不支持的操作类型")
+    if operation in ("del", "set", "check") and not target:
+        await matcher.finish("❌ 请指定权限节点")
+    if operation == "set" and value.lower() not in ("true", "false"):
+        await matcher.finish("❌ 值必须是 true/false")
+
     store = PermissionStorage()
     group_data = await store.get_member_permission(id, "group")
     group_perm = Permissions(group_data.permissions)
@@ -48,20 +58,12 @@ async def lp_group_permission(
 
     match operation:
         case "del":
-            if not target:
-                await matcher.finish("❌ 请指定权限节点")
             group_perm.del_permission(target)
             msg_str = f"✅ 已删除权限节点 {target}"
         case "set":
-            if not target:
-                await matcher.finish("❌ 请指定权限节点")
-            if value.lower() not in ("true", "false"):
-                await matcher.finish("❌ 值必须是 true/false")
             group_perm.set_permission(target, value == "true")
             msg_str = f"✅ 已设置 {target} : {value}"
         case "check":
-            if not target:
-                await matcher.finish("❌ 请指定权限节点")
             msg_str = (
                 "✅ 持有该权限"
                 if group_perm.check_permission(target)
@@ -69,11 +71,10 @@ async def lp_group_permission(
             )
         case "list":
             msg_str = f"群聊权限列表：\n{group_perm.permissions_str}"
-        case _:
-            msg_str = "❌ 不支持的操作类型"
 
-    group_data.permissions = group_perm.dump_data()
-    await PermissionStorage().update_member_permission(group_data)
+    if operation in ("del", "set"):
+        group_data.permissions = group_perm.dump_data()
+        await store.update_member_permission(group_data)
     await matcher.finish(msg_str)
 
 
@@ -188,7 +189,7 @@ async def lp_group_perm_group(
         name="lp群聊权限配置",
         description="配置特定群权限",
         usage=[
-            "/lp.chat_group.permission <群号> <del|set|check|list> <权限节点> [值]",
+            "/lp.chat_group.permission <群号> <del|set|check|list> [权限节点] [值]",
             "/lp.chat_group.parent <群号> <add|del|set> <权限组名>",
             "/lp.chat_group.perm_group <群号> <add|del> <权限组名>",
         ],
@@ -200,7 +201,7 @@ async def lp_group(
 ):
     await matcher.finish(
         "请使用以下指令操作：\n"
-        "/lp.chat_group.permission <群号> <del|set|check|list> <权限节点> [值]\n"
+        "/lp.chat_group.permission <群号> <del|set|check|list> [权限节点] [值]\n"
         "/lp.chat_group.parent <群号> <add|del|set> <权限组名>\n"
         "/lp.chat_group.perm_group <群号> <add|del> <权限组名>"
     )

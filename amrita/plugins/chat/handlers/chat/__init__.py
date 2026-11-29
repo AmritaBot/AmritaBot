@@ -55,7 +55,7 @@ from amrita.plugins.chat.utils.sql import get_uni_user_id
 from .lock import get_pending_mode_strategy
 from .message import build_user_input_safe, merge_user_inputs
 from .recovery import RecoveryResult, try_panic_recover
-from .strategy import build_workflow, select_agent_strategy
+from .strategy import AgentRunAborted, build_agent_strategy, build_workflow
 from .streaming import StreamSession
 from .usage import record_usage
 
@@ -175,7 +175,7 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
     )
 
     #  阶段 3：构建策略与 prompt
-    strategy = select_agent_strategy(config.llm.agent_strategy)
+    strategy = build_agent_strategy(config.llm)
 
     # 构建定制化的 system prompt（与 /compact、/session info 共用同一构建逻辑）
     train_dict = await build_train_dict(event, memory, config)
@@ -284,9 +284,16 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
         if result is RecoveryResult.ABANDONED:
             return
 
-        await matcher.send("出错了稍后试试吧（错误已反馈）")
-        logger.opt(exception=e, colors=True, raw=True).exception(
-            "程序发生了未捕获的异常"
-        )
+        if isinstance(e, AgentRunAborted):
+            # 配置禁止回退：明确告诉用户本轮已终止，而不是悄悄换一段纯对话
+            await matcher.send("本轮 Agent 执行失败，已按配置终止，未生成替代回复。")
+            logger.opt(exception=e, colors=True, raw=True).warning(
+                "Agent 运行失败且已禁用失败回退，本轮终止"
+            )
+        else:
+            await matcher.send("出错了稍后试试吧（错误已反馈）")
+            logger.opt(exception=e, colors=True, raw=True).exception(
+                "程序发生了未捕获的异常"
+            )
     finally:
         await record_usage(chat, event, cudr)

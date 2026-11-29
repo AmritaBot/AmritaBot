@@ -529,6 +529,14 @@ class LLM_Config(BaseModel):
             "支持计划修订update_step、停滞检测、Step间压缩，需模型支持结构化输出)"
         ),
     )
+    agent_fallback_on_failure: bool = Field(
+        default=True,
+        description=(
+            "Agent 运行失败时是否回退到纯对话：开启时会把本轮工具上下文回滚，"
+            "再补一次不带工具的普通补全（旧行为，用户总能收到一段回复）；"
+            "关闭后失败直接终止本轮并提示用户，不产生替代性的纯对话回复"
+        ),
+    )
 
 
 class Config(BaseModel):

@@ -30,16 +30,16 @@ class AgentRunAborted(RuntimeError):
     """Agent 运行失败且配置禁止回退纯对话时抛出，直接终止本轮。"""
 
 
-class _NoFallbackMixin:
-    """把策略失败转换成 :class:`AgentRunAborted`，跳过框架的纯对话兜底。
+def _no_fallback_exception_handler(base: type[AgentStrategy]):
+    """生成覆盖 ``on_exception`` 的实现：策略失败即终止，跳过纯对话兜底。
 
     必须挂在 ``on_exception`` 上：``single_execute`` 抛出的异常会被框架
     当成可兜底的失败（回滚 + ``return False``），只有 ``on_exception``
     位于兜底之前。
     """
 
-    async def on_exception(self, exc: BaseException) -> None:
-        await super().on_exception(exc)  # pyright: ignore[reportAttributeAccessIssue]
+    async def on_exception(self: AgentStrategy, exc: BaseException) -> None:
+        await base.on_exception(self, exc)
         if isinstance(exc, CancelledError):
             # 取消不是失败：照原样抛出，交回 entry() 的 CancelledError 分支静默收场
             raise exc
@@ -47,14 +47,20 @@ class _NoFallbackMixin:
             f"Agent 运行失败，已按配置终止本轮（不回退纯对话）：{exc}"
         ) from exc
 
+    return on_exception
+
 
 @cache
 def _no_fallback_strategy(base: type[AgentStrategy]) -> type[AgentStrategy]:
     """为给定策略类生成「失败即终止」的变体（按基类缓存，避免每轮建新类）。"""
     return type(
         f"NoFallback{base.__name__}",
-        (_NoFallbackMixin, base),
-        {"__module__": __name__, "__doc__": base.__doc__},
+        (base,),
+        {
+            "__module__": __name__,
+            "__doc__": base.__doc__,
+            "on_exception": _no_fallback_exception_handler(base),
+        },
     )
 
 

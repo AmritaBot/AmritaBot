@@ -32,7 +32,7 @@ async def lp_user_permission(
 
     if len(args_list) < 2:
         await matcher.finish(
-            "❌ 参数不足，需要：用户ID 操作 [权限节点] [值]\n/lp.user.permission <用户ID> <操作:add|del|set|check|list> <权限节点> [值]"
+            "❌ 参数不足，需要：用户ID 操作 [权限节点] [值]\n/lp.user.permission <用户ID> <操作:del|set|check|list> <权限节点> [值]"
         )
 
     platform = env.actor.platform if env is not None else DEFAULT_PLATFORM
@@ -192,7 +192,7 @@ async def lp_user_perm_group(
         name="lp用户权限配置",
         description="配置特定用户权限",
         usage=[
-            "/lp.user.permission <用户ID> <add|del|set|check|list> <权限节点> [值]",
+            "/lp.user.permission <用户ID> <del|set|check|list> <权限节点> [值]",
             "/lp.user.parent <用户ID> <add|del|set> <权限组名>",
             "/lp.user.perm_group <用户ID> <add|del> <权限组名>",
         ],
@@ -204,7 +204,7 @@ async def lp_user(
 ):
     await matcher.finish(
         "请使用以下指令操作：\n"
-        "/lp.user.permission <用户ID> <add|del|set|check|list> <权限节点> [值]\n"
+        "/lp.user.permission <用户ID> <del|set|check|list> <权限节点> [值]\n"
         "/lp.user.parent <用户ID> <add|del|set> <权限组名>\n"
         "/lp.user.perm_group <用户ID> <add|del> <权限组名>"
     )

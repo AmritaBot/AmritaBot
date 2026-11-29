@@ -28,7 +28,7 @@ async def lp_perm_group_permission(matcher: Matcher, params: Match[tuple[str, ..
 
     if len(args_list) < 2:
         await matcher.finish(
-            "❌ 参数不足，需要：权限组ID 操作 [权限节点] [值]\n/lp.perm_group.permission <权限组ID> <操作:add|del|set|check|list> <权限节点> [值]"
+            "❌ 参数不足，需要：权限组ID 操作 [权限节点] [值]\n/lp.perm_group.permission <权限组ID> <操作:del|set|check|list> <权限节点> [值]"
         )
 
     id = args_list[0]
@@ -183,7 +183,7 @@ async def _(matcher: Matcher):
         name="lp权限组配置",
         description="配置权限组权限",
         usage=[
-            "/lp.perm_group.permission <权限组ID> <add|del|set|check|list> <权限节点> [值]",
+            "/lp.perm_group.permission <权限组ID> <del|set|check|list> <权限节点> [值]",
             "/lp.perm_group.parent <权限组ID> <add|del|set> <权限组名>",
             "/lp.perm_group.to <create|remove> <权限组名>",
             "/lp.perm_group.list — 列出所有权限组",
@@ -196,7 +196,7 @@ async def lp_perm_group(
 ):
     await matcher.finish(
         "请使用以下指令操作：\n"
-        "/lp.perm_group.permission <权限组ID> <add|del|set|check|list> <权限节点> [值]\n"
+        "/lp.perm_group.permission <权限组ID> <del|set|check|list> <权限节点> [值]\n"
         "/lp.perm_group.parent <权限组ID> <add|del|set> <权限组名>\n"
         "/lp.perm_group.to <create|remove> <权限组名>\n"
         "/lp.perm_group.list — 列出所有权限组"

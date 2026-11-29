@@ -124,3 +124,19 @@ def test_stub_does_not_leak_into_module_export():
 
     lp_user = importlib.import_module("amrita.plugins.perm.commands.lp_user")
     assert lp_user.PermissionStorage.__module__ == "amrita.plugins.perm.models"
+
+
+def test_permission_usage_does_not_advertise_unimplemented_add():
+    """usage 与 match 分支对齐：permission 子命令不再宣称支持 add。"""
+    import importlib
+
+    lp_user = importlib.import_module("amrita.plugins.perm.commands.lp_user")
+    usages: list[str] = []
+    for matcher in lp_user.command.matchers:
+        state = getattr(matcher, "_default_state", {}) or {}
+        usages.extend(state.get("usage", []))
+
+    perm_usage = [u for u in usages if "/lp.user.permission" in u]
+    assert perm_usage
+    assert all("add" not in u for u in perm_usage)
+    assert all("del|set|check|list" in u for u in perm_usage)

@@ -28,13 +28,23 @@ async def lp_perm_group_permission(matcher: Matcher, params: Match[tuple[str, ..
 
     if len(args_list) < 2:
         await matcher.finish(
-            "❌ 参数不足，需要：权限组ID 操作 [权限节点] [值]\n/lp.perm_group.permission <权限组ID> <操作:add|del|set|check|list> <权限节点> [值]"
+            "❌ 参数不足，需要：权限组ID 操作 [权限节点] [值]\n"
+            "/lp.perm_group.permission <权限组ID> <操作:del|set|check|list> [权限节点] [值]\n"
+            "其中 list 只需 <权限组ID> list"
         )
 
     id = args_list[0]
     operation = args_list[1]
     target = args_list[2] if len(args_list) >= 3 else ""
     value = args_list[3] if len(args_list) >= 4 else ""
+
+    # 先校验操作与必填参数再读存储，被拒绝的指令不落库
+    if operation not in ("del", "set", "check", "list"):
+        await matcher.finish("❌ 不支持的操作类型")
+    if operation in ("del", "set", "check") and not target:
+        await matcher.finish("❌ 请指定权限节点")
+    if operation == "set" and value.lower() not in ("true", "false"):
+        await matcher.finish("❌ 值必须是 true/false")
 
     store = PermissionStorage()
     permission_group_data = await store.get_permission_group(id)
@@ -46,20 +56,12 @@ async def lp_perm_group_permission(matcher: Matcher, params: Match[tuple[str, ..
 
     match operation:
         case "del":
-            if not target:
-                await matcher.finish("❌ 请指定权限节点")
             user_perm.del_permission(target)
             msg_str = f"✅ 已删除权限节点 {target}"
         case "set":
-            if not target:
-                await matcher.finish("❌ 请指定权限节点")
-            if value.lower() not in ("true", "false"):
-                await matcher.finish("❌ 值必须是 true/false")
             user_perm.set_permission(target, value == "true")
             msg_str = f"✅ 已设置 {target} : {value}"
         case "check":
-            if not target:
-                await matcher.finish("❌ 请指定权限节点")
             msg_str = (
                 "✅ 持有该权限"
                 if user_perm.check_permission(target)
@@ -67,11 +69,10 @@ async def lp_perm_group_permission(matcher: Matcher, params: Match[tuple[str, ..
             )
         case "list":
             msg_str = f"权限组权限列表：\n{user_perm.permissions_str}"
-        case _:
-            msg_str = "❌ 不支持的操作类型"
 
-    permission_group_data.permissions = user_perm.dump_data()
-    await store.update_permission_group(permission_group_data)
+    if operation in ("del", "set"):
+        permission_group_data.permissions = user_perm.dump_data()
+        await store.update_permission_group(permission_group_data)
     await matcher.finish(msg_str)
 
 
@@ -183,7 +184,7 @@ async def _(matcher: Matcher):
         name="lp权限组配置",
         description="配置权限组权限",
         usage=[
-            "/lp.perm_group.permission <权限组ID> <add|del|set|check|list> <权限节点> [值]",
+            "/lp.perm_group.permission <权限组ID> <del|set|check|list> [权限节点] [值]",
             "/lp.perm_group.parent <权限组ID> <add|del|set> <权限组名>",
             "/lp.perm_group.to <create|remove> <权限组名>",
             "/lp.perm_group.list — 列出所有权限组",
@@ -196,7 +197,7 @@ async def lp_perm_group(
 ):
     await matcher.finish(
         "请使用以下指令操作：\n"
-        "/lp.perm_group.permission <权限组ID> <add|del|set|check|list> <权限节点> [值]\n"
+        "/lp.perm_group.permission <权限组ID> <del|set|check|list> [权限节点] [值]\n"
         "/lp.perm_group.parent <权限组ID> <add|del|set> <权限组名>\n"
         "/lp.perm_group.to <create|remove> <权限组名>\n"
         "/lp.perm_group.list — 列出所有权限组"

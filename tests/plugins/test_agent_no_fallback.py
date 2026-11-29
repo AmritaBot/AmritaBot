@@ -1,10 +1,4 @@
-"""验证 ``llm.agent_fallback_on_failure``：关闭后 Agent 失败不再回退到纯对话。
-
-Core 的兜底路径是 ``SINGLE_STRATEGY_CALL`` / ``STEP_EXEC`` 捕获策略异常后回滚上下文
-并 ``return False``，随后 ``LLM_COMPLETION`` 在回滚后的上下文上补一次纯文本补全。
-这里的变体在 ``on_exception``（兜底动作之前）抛出 ``AgentRunAborted``，使本轮直接
-以 panic 收尾。
-"""
+"""验证 ``llm.agent_fallback_on_failure``：关闭后 Agent 失败不再回退到纯对话。"""
 
 from __future__ import annotations
 
@@ -129,3 +123,23 @@ def test_abort_does_not_replace_the_response():
     with pytest.raises(AgentRunAborted):
         asyncio.run(_run())
     assert ctx.final_response is None
+
+
+def test_cancellation_passes_through_untouched():
+    """取消不是失败：CancelledError 原样透传，不能被包装成 AgentRunAborted。"""
+    from asyncio import CancelledError
+
+    from amrita.plugins.chat.handlers.chat.strategy import (
+        AgentRunAborted,
+        build_agent_strategy,
+    )
+
+    variant = build_agent_strategy(_llm_config(agent_fallback_on_failure=False))
+    strategy = variant(_strategy_ctx())
+
+    async def _run() -> None:
+        await strategy.on_exception(CancelledError())
+
+    with pytest.raises(CancelledError) as info:
+        asyncio.run(_run())
+    assert not isinstance(info.value, AgentRunAborted)

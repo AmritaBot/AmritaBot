@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -26,26 +27,22 @@ __all__ = [
 
 
 class AgentRunAborted(RuntimeError):
-    """Agent 运行失败且配置禁止回退纯对话时抛出，用于直接终止本轮。
-
-    AmritaCore 的 ``SINGLE_STRATEGY_CALL`` / ``STEP_EXEC`` 在策略抛异常时会
-    回滚上下文并让循环正常结束，随后 ``LLM_COMPLETION`` 会在回滚后的上下文
-    上再补一次不带工具的普通补全——这就是「失败后回退到纯对话」的来源。
-    本异常在该兜底动作发生之前从 ``on_exception`` 里抛出，让本轮以 panic
-    收尾（不提交记忆、不产生替代性回复），同时保留 Panic-Recover 钩子。
-    """
+    """Agent 运行失败且配置禁止回退纯对话时抛出，直接终止本轮。"""
 
 
 class _NoFallbackMixin:
-    """在策略的失败回调里抛出 :class:`AgentRunAborted`。
+    """把策略失败转换成 :class:`AgentRunAborted`，跳过框架的纯对话兜底。
 
-    放在 ``on_exception`` 而非 ``single_execute`` 上：后者抛出的异常仍会被
-    框架当成「可兜底的失败」处理（回滚 + return False），只有 ``on_exception``
-    位于兜底之前，从这里抛出才能真正跳出兜底路径。
+    必须挂在 ``on_exception`` 上：``single_execute`` 抛出的异常会被框架
+    当成可兜底的失败（回滚 + ``return False``），只有 ``on_exception``
+    位于兜底之前。
     """
 
     async def on_exception(self, exc: BaseException) -> None:
         await super().on_exception(exc)  # pyright: ignore[reportAttributeAccessIssue]
+        if isinstance(exc, CancelledError):
+            # 取消不是失败：照原样抛出，交回 entry() 的 CancelledError 分支静默收场
+            raise exc
         raise AgentRunAborted(
             f"Agent 运行失败，已按配置终止本轮（不回退纯对话）：{exc}"
         ) from exc

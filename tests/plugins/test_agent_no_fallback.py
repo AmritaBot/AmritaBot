@@ -49,24 +49,25 @@ def _llm_config(**overrides):
     return LLM_Config(**overrides)
 
 
-def test_config_field_defaults_to_keeping_the_old_behaviour():
-    """默认开启：老部署升级后行为不变。"""
-    assert _llm_config().agent_fallback_on_failure is True
-    assert (
-        _llm_config(agent_fallback_on_failure=False).agent_fallback_on_failure is False
-    )
+def test_config_field_defaults_to_no_fallback():
+    """默认关闭回退：上下文回滚后的替代补全会让回复与真实工具链脱节。"""
+    assert _llm_config().agent_fallback_on_failure is False
+    assert _llm_config(agent_fallback_on_failure=True).agent_fallback_on_failure is True
 
 
 def test_strategy_selection_respects_the_switch():
-    """开启回退时原样返回内置策略类；关闭后返回终止变体。"""
+    """关闭回退时返回终止变体；开启后原样返回内置策略类。"""
     from amrita.plugins.chat.handlers.chat.strategy import build_agent_strategy
 
-    assert build_agent_strategy(_llm_config()) is ReActAgentStrategy
-    variant = build_agent_strategy(_llm_config(agent_fallback_on_failure=False))
+    assert (
+        build_agent_strategy(_llm_config(agent_fallback_on_failure=True))
+        is ReActAgentStrategy
+    )
+    variant = build_agent_strategy(_llm_config())
     assert variant is not ReActAgentStrategy
     assert issubclass(variant, ReActAgentStrategy)
     # 每轮都新建类会让 DI/类型缓存无谓增长，这里必须命中缓存
-    assert build_agent_strategy(_llm_config(agent_fallback_on_failure=False)) is variant
+    assert build_agent_strategy(_llm_config()) is variant
     # 分类不变，workflow 依旧把它当 agent 分支跑
     assert variant.get_category() == ReActAgentStrategy.get_category()
 
@@ -74,9 +75,7 @@ def test_strategy_selection_respects_the_switch():
 def test_no_action_strategy_also_gets_the_variant():
     from amrita.plugins.chat.handlers.chat.strategy import build_agent_strategy
 
-    variant = build_agent_strategy(
-        _llm_config(agent_strategy="no-action", agent_fallback_on_failure=False)
-    )
+    variant = build_agent_strategy(_llm_config(agent_strategy="no-action"))
     assert issubclass(variant, NoActionAgentStrategy)
     assert variant.get_category() == "workflow"
 
@@ -88,7 +87,7 @@ def test_variant_aborts_instead_of_falling_back():
         build_agent_strategy,
     )
 
-    variant = build_agent_strategy(_llm_config(agent_fallback_on_failure=False))
+    variant = build_agent_strategy(_llm_config())
     strategy = variant(_strategy_ctx())
 
     async def _run() -> None:
@@ -102,7 +101,9 @@ def test_switch_on_keeps_the_silent_callback():
     """开启回退时沿用 Core 原行为：on_exception 不抛异常，交由兜底补全收场。"""
     from amrita.plugins.chat.handlers.chat.strategy import build_agent_strategy
 
-    strategy = build_agent_strategy(_llm_config())(_strategy_ctx())
+    strategy = build_agent_strategy(_llm_config(agent_fallback_on_failure=True))(
+        _strategy_ctx()
+    )
     assert asyncio.run(strategy.on_exception(RuntimeError("provider exploded"))) is None
 
 
@@ -113,7 +114,7 @@ def test_abort_does_not_replace_the_response():
         build_agent_strategy,
     )
 
-    variant = build_agent_strategy(_llm_config(agent_fallback_on_failure=False))
+    variant = build_agent_strategy(_llm_config())
     ctx = _strategy_ctx()
     strategy = variant(ctx)
 
@@ -134,7 +135,7 @@ def test_cancellation_passes_through_untouched():
         build_agent_strategy,
     )
 
-    variant = build_agent_strategy(_llm_config(agent_fallback_on_failure=False))
+    variant = build_agent_strategy(_llm_config())
     strategy = variant(_strategy_ctx())
 
     async def _run() -> None:

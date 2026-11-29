@@ -30,7 +30,7 @@ async def lp_user_permission(
 ):
     args_list = list(params.result) if params.available else []
 
-    if len(args_list) < 3:
+    if len(args_list) < 2:
         await matcher.finish(
             "❌ 参数不足，需要：用户ID 操作 [权限节点] [值]\n/lp.user.permission <用户ID> <操作:add|del|set|check|list> <权限节点> [值]"
         )

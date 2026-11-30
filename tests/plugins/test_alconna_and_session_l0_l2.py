@@ -27,9 +27,9 @@ def _init_plugins():
         driver.config.command_start = {"/", ""}
         driver.config.command_sep = {"."}
     # 与真实启动顺序一致：perm 先加载并 require(menu)，再加载 manager
-    nonebot.load_plugin("amrita.plugins.perm")
-    nonebot.load_plugin("amrita.plugins.manager")
-    nonebot.load_plugin("amrita.plugins.chat")
+    for name in ("perm", "manager", "chat"):
+        if nonebot.get_plugin(name) is None:
+            nonebot.load_plugin(f"amrita.plugins.{name}")
 
 
 def _parse(matcher: Any, text: str):

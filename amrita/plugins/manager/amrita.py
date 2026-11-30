@@ -1,16 +1,18 @@
-"""Amrita 信息命令：默认只报主版本号，-v 展开详情，-p 查看来路平台。"""
+"""Amrita 信息命令：-v 与 -p 互斥，未识别事件不猜平台来路。"""
 
 from __future__ import annotations
 
 import platform
 from importlib import metadata
+from typing import cast
 
 from arclet.alconna import Alconna, Option
-from nonebot.adapters import Bot
+from nonebot.adapters import Bot, Event
 from nonebot_plugin_alconna import AlconnaResult, CommandResult, on_alconna
+from pydantic import BaseModel
 
 from amrita.config import get_amrita_config
-from amrita.platform.di import OptionalEnvelopeNBDep
+from amrita.platform import registry
 from amrita.plugins.menu.models import MatcherData
 from amrita.utils.utils import get_amrita_version, get_core_version, get_sense_version
 
@@ -29,37 +31,26 @@ amrita_cmd = on_alconna(
 
 
 def _major_version(version: str) -> str:
-    """只取主版本号；版本串缺失或格式异常时原样兜底。"""
+    """版本串异常时原样兜底，不猜数字。"""
     normalized = version.strip().lstrip("vV")
     major = normalized.split(".", 1)[0]
     return major or normalized or "unknown"
 
 
-def _resolve_origin(bot: Bot, env) -> tuple[str, str]:
-    """返回 (平台类型, 具体协议)。
-
-    优先用平台层归一化后的结果；事件没被任一端口识别时，
-    平台留 unknown，协议退化为适配器显示名，不猜测平台。
-    """
-    if env is not None:
-        return env.scope.platform, env.adapter or "unknown"
-    adapter_name = "unknown"
-    adapter = getattr(bot, "adapter", None)
-    getter = getattr(adapter, "get_name", None)
-    if callable(getter):
-        try:
-            adapter_name = str(getter())
-        except Exception:
-            adapter_name = type(adapter).__name__
-    return "unknown", adapter_name
+def _resolve_origin(bot: Bot, event: Event) -> tuple[str, str]:
+    """未识别的事件一律 unknown，不拿适配器显示名冒充协议。"""
+    port = registry.resolve(cast(BaseModel, event), bot)
+    if port is None:
+        return "unknown", "unknown"
+    return port.name, port.adapter
 
 
 @amrita_cmd.handle()
 async def _(
     bot: Bot,
-    env: OptionalEnvelopeNBDep,
+    event: Event,
     result: CommandResult = AlconnaResult(),
-):
+) -> None:
     conf = get_amrita_config()
     if conf.no_amrita_flag:
         return
@@ -70,7 +61,7 @@ async def _(
         await amrita_cmd.finish("参数不合法。")
 
     if show_origin:
-        platform_name, adapter_name = _resolve_origin(bot, env)
+        platform_name, adapter_name = _resolve_origin(bot, event)
         await amrita_cmd.finish(f"平台类型: {platform_name}\n具体协议: {adapter_name}")
 
     if verbose:

@@ -10,11 +10,9 @@ import pytest
 from nonebot.exception import FinishedException
 from nonebot_plugin_alconna import CommandResult
 
-from amrita.platform.dto import Actor, Envelope, Scope
-
 
 @pytest.fixture(scope="module", autouse=True)
-def _init_plugins():
+def _init_plugins() -> None:
     try:
         driver = nonebot.get_driver()
     except ValueError:
@@ -23,12 +21,9 @@ def _init_plugins():
     else:
         driver.config.command_start = {"/", ""}
         driver.config.command_sep = {"."}
-    for name, module in (
-        ("perm", "amrita.plugins.perm"),
-        ("manager", "amrita.plugins.manager"),
-    ):
+    for name in ("perm", "manager"):
         if nonebot.get_plugin(name) is None:
-            nonebot.load_plugin(module)
+            nonebot.load_plugin(f"amrita.plugins.{name}")
 
 
 class _FakeAdapter:
@@ -40,31 +35,24 @@ class _FakeBot:
     adapter = _FakeAdapter()
 
 
-def _env(adapter: str = "onebot11") -> Envelope:
-    return Envelope(
-        kind="message",
-        scope=Scope(platform="qq", kind="private", id="1000"),
-        actor=Actor(platform="qq", user_id="1000"),
-        adapter=adapter,
-    )
+class _FakePort:
+    name = "qq"
+    adapter = "onebot11"
 
 
-def _run(text: str, env: Envelope | None = None) -> str:
+def _run(text: str, port: object | None = _FakePort()) -> str:
     from amrita.plugins.manager import amrita as mod
 
     arparma = mod.amrita_cmd._rule.command().parse(text)
     assert arparma.matched
     result = CommandResult(result=arparma)
     finish = AsyncMock(side_effect=FinishedException)
-    with patch.object(mod.amrita_cmd, "finish", finish):
+    with (
+        patch.object(mod.registry, "resolve", return_value=port),
+        patch.object(mod.amrita_cmd, "finish", finish),
+    ):
         try:
-            asyncio.run(
-                mod._(
-                    bot=_FakeBot(),
-                    env=_env() if env is None else env,
-                    result=result,
-                )
-            )
+            asyncio.run(mod._(bot=_FakeBot(), event=object(), result=result))
         except FinishedException:
             pass
     finish.assert_awaited_once()
@@ -88,12 +76,12 @@ def test_platform_outputs_type_and_adapter():
     assert "具体协议: onebot11" in out
 
 
-def test_platform_without_adapter_name_stays_unknown():
-    out = _run("/amrita -p", env=_env(adapter=""))
+def test_platform_of_unrecognized_event_is_unknown():
+    out = _run("/amrita -p", port=None)
+    assert "平台类型: unknown" in out
     assert "具体协议: unknown" in out
 
 
 def test_verbose_and_platform_are_mutually_exclusive():
     out = _run("/amrita -v -p")
     assert out == "参数不合法。"
-    assert "Amrita V" not in out

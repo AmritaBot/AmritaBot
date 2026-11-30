@@ -57,14 +57,15 @@
 
 ## 测试要求
 
-仓库目前没有 pytest 测试目录，验证以静态检查加手动冒烟为准：
+仓库已有 pytest 套件（`tests/`），行为改动默认要补对应用例：
 
 1. `uv run ruff check .`、`uv run ruff format --check .`
 2. `uv run pyright`
-3. 动了前端就跑 `bash scripts/typecheck.sh`
-4. 手动跑一遍改动的命令或接口，并在 PR 里说明验证方式与结果
+3. `uv run pytest tests/`
+4. 动了前端就跑 `bash scripts/typecheck.sh`
+5. 涉及真实适配器或外部服务的手动冒烟一遍，并在 PR 里说明验证方式与结果
 
-纯逻辑尽量写成可独立执行的形式，方便用 `python -c` 或临时脚本验证；不要把临时测试脚本提交进仓库。
+纯逻辑尽量写成可独立执行的函数；临时验证脚本不要提交进仓库，有长期价值的用例放进 `tests/`。
 
 ## Git 与 PR
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
+from functools import cache
 from typing import TYPE_CHECKING
 
 from amrita_core.agent.strategy import AgentStrategy
@@ -14,7 +16,67 @@ from amrita_core.chatmanager import _step_workflow_rendered
 if TYPE_CHECKING:
     from amrita_core.chatmanager.chat_object import NodeComposeRendered
 
-__all__ = ["build_workflow", "select_agent_strategy"]
+    from ...config import LLM_Config
+
+__all__ = [
+    "AgentRunAborted",
+    "build_agent_strategy",
+    "build_workflow",
+    "select_agent_strategy",
+]
+
+
+class AgentRunAborted(RuntimeError):
+    """Agent 运行失败且配置禁止回退纯对话时抛出，直接终止本轮。"""
+
+
+def _no_fallback_exception_handler(base: type[AgentStrategy]):
+    """生成覆盖 ``on_exception`` 的实现：策略失败即终止，跳过纯对话兜底。
+
+    必须挂在 ``on_exception`` 上：``single_execute`` 抛出的异常会被框架
+    当成可兜底的失败（回滚 + ``return False``），只有 ``on_exception``
+    位于兜底之前。
+    """
+
+    async def on_exception(self: AgentStrategy, exc: BaseException) -> None:
+        await base.on_exception(self, exc)
+        if isinstance(exc, CancelledError):
+            # 取消不是失败：照原样抛出，交回 entry() 的 CancelledError 分支静默收场
+            raise exc
+        raise AgentRunAborted(
+            f"Agent 运行失败，已按配置终止本轮（不回退纯对话）：{exc}"
+        ) from exc
+
+    return on_exception
+
+
+@cache
+def _no_fallback_strategy(base: type[AgentStrategy]) -> type[AgentStrategy]:
+    """为给定策略类生成「失败即终止」的变体（按基类缓存，避免每轮建新类）。"""
+    return type(
+        f"NoFallback{base.__name__}",
+        (base,),
+        {
+            "__module__": __name__,
+            "__doc__": base.__doc__,
+            "on_exception": _no_fallback_exception_handler(base),
+        },
+    )
+
+
+def build_agent_strategy(config: LLM_Config) -> type[AgentStrategy]:
+    """按配置装配 Agent 策略类，并按 ``agent_fallback_on_failure`` 决定失败语义。
+
+    Args:
+        config: chat 插件的 LLM 配置段
+
+    Returns:
+        策略类；关闭回退时返回在 ``on_exception`` 里直接终止的变体
+    """
+    base = select_agent_strategy(config.agent_strategy)
+    if config.agent_fallback_on_failure:
+        return base
+    return _no_fallback_strategy(base)
 
 
 def select_agent_strategy(name: str) -> type[AgentStrategy]:

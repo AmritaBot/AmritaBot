@@ -19,7 +19,7 @@ from amrita_core import debug_log, logger
 from amrita_core.base.backend import BackendSlots
 from amrita_core.chatmanager import ChatObject as CoreChatObject
 from amrita_core.chatmanager.chat_object import DatabackendOptions
-from amrita_core.types import USER_INPUT, Content, Message, ToolResult
+from amrita_core.types import USER_INPUT, Content, Message, SendMessageWrap, ToolResult
 from amrita_sense.hook.exception import MatcherException as ChatException
 from amrita_sense.hook.matcher import MatcherFactory
 from nonebot import get_driver
@@ -52,6 +52,7 @@ from amrita.plugins.chat.utils.lock import get_session_lock
 from amrita.plugins.chat.utils.preset import is_multimodal_enabled, resolve_preset
 from amrita.plugins.chat.utils.sql import get_uni_user_id
 
+from .adapter_retry import make_adapter_retry_middleware
 from .lock import get_pending_mode_strategy
 from .message import build_user_input_safe, merge_user_inputs
 from .recovery import RecoveryResult, try_panic_recover
@@ -210,6 +211,7 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
         exception_ignored=(ProcessException, MatcherException),
         agent_strategy=strategy,
         workflow=build_workflow(config.llm.agent_workflow),
+        middleware=make_adapter_retry_middleware(matcher, config.llm.adapter_retry_max),
         chat_man=bot_chat_manager,
         backend=BackendSlots(
             NoopAbilityBackend(),
@@ -274,6 +276,19 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
         if isinstance(e, CancelledError):
             return
 
+        # 适配器重试耗尽：保留失败前的上下文进度并如实提示，不走通用 panic 路径
+        if isinstance(e, AgentRunAborted) and e.context_snapshot is not None:
+            committed = await _commit_partial_progress(chat, e.context_snapshot)
+            await matcher.send(
+                "❌ 请求失败。（上下文已保存）"
+                if committed
+                else "❌ 请求失败。（上下文已回滚）"
+            )
+            logger.opt(exception=e, colors=True, raw=True).warning(
+                "适配器请求重试耗尽，本轮终止"
+            )
+            return
+
         # Panic-Recover：触发事件让外部处理器决定是否恢复；恢复成功继续剩余管线（含 COMMIT_MEMORY）
         result = await try_panic_recover(chat, e, config)
         if result is RecoveryResult.RECOVERED:
@@ -286,7 +301,7 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
 
         if isinstance(e, AgentRunAborted):
             # 配置禁止回退：明确告诉用户本轮已终止，而不是悄悄换一段纯对话
-            await matcher.send("本轮 Agent 执行失败，已按配置终止，未生成替代回复。")
+            await matcher.send("💥 Agent运行终止（错误已反馈）")
             logger.opt(exception=e, colors=True, raw=True).warning(
                 "Agent 运行失败且已禁用失败回退，本轮终止"
             )
@@ -297,3 +312,27 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
             )
     finally:
         await record_usage(chat, event, cudr)
+
+
+async def _commit_partial_progress(
+    chat: CoreChatObject, snapshot: SendMessageWrap
+) -> bool:
+    """重试耗尽后把失败前的工作上下文提交到记忆，保留进度而非全部丢弃。
+
+    快照里是本轮用户消息 + 已完成的工具轮次（孤儿 tool 结果由 Core 的
+    提交路径过滤）。``LOAD_STATE`` 已加载的 ``MemoryModel`` 换掉 messages
+    后原样提交，usage / billing 等字段不受影响。
+
+    Returns:
+        是否成功提交；``chat.data`` 未就绪或提交异常时返回 False 并记录日志。
+    """
+    try:
+        memory = chat.data.model_copy()
+        memory.messages = snapshot.unwrap(True)
+        await chat.slot.memory.commit_memory(chat.session_id, memory)
+    except Exception as e:
+        logger.opt(exception=e, colors=True, raw=True).warning(
+            "提交失败前的上下文进度时出错，本轮进度未保留"
+        )
+        return False
+    return True

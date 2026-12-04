@@ -537,6 +537,15 @@ class LLM_Config(BaseModel):
             "回复与真实工具链脱节；默认关闭，失败直接终止本轮并提示用户"
         ),
     )
+    adapter_retry_max: int = Field(
+        default=2,
+        ge=0,
+        description=(
+            "适配器请求错误（限流/超时/连接失败等归一化异常）的自动重试次数："
+            "命中后在中间件里重入解释器、从崩溃节点重跑，重试成功会提示用户。"
+            "0 表示关闭重试，失败直接走终止路径。"
+        ),
+    )
 
 
 class Config(BaseModel):

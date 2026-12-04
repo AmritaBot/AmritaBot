@@ -15,6 +15,7 @@ from amrita_core.chatmanager import _step_workflow_rendered
 
 if TYPE_CHECKING:
     from amrita_core.chatmanager.chat_object import NodeComposeRendered
+    from amrita_core.types import SendMessageWrap
 
     from ...config import LLM_Config
 
@@ -27,7 +28,31 @@ __all__ = [
 
 
 class AgentRunAborted(RuntimeError):
-    """Agent 运行失败且配置禁止回退纯对话时抛出，直接终止本轮。"""
+    """Agent 运行失败且配置禁止回退纯对话时抛出，直接终止本轮。
+
+    ``context_snapshot`` 保存失败瞬间的工作上下文（框架随后会把
+    ``WorkingState.context_wrap`` 回滚到本轮开头的 ``ctx_backup``，已完成的
+    工具轮次会被覆盖）。适配器重试中间件用它还原现场后重入解释器；重试
+    耗尽时 ``entry()`` 用它提交记忆，保留进度并如实提示请求失败。
+    为 ``None`` 表示失败早于上下文就绪或快照不可用。
+    """
+
+    context_snapshot: "SendMessageWrap | None"
+
+    def __init__(
+        self, message: str, *, context_snapshot: "SendMessageWrap | None" = None
+    ) -> None:
+        super().__init__(message)
+        self.context_snapshot = (
+            context_snapshot.copy() if context_snapshot is not None else None
+        )
+
+
+def _working_context_snapshot(strategy: AgentStrategy) -> "SendMessageWrap | None":
+    """从策略实例回溯到 ``ChatObject._di_working.context_wrap``，失败返回 None。"""
+    chat = getattr(strategy, "chat_object", None)
+    working = getattr(chat, "_di_working", None)
+    return getattr(working, "context_wrap", None)
 
 
 def _no_fallback_exception_handler(base: type[AgentStrategy]):
@@ -43,8 +68,11 @@ def _no_fallback_exception_handler(base: type[AgentStrategy]):
         if isinstance(exc, CancelledError):
             # 取消不是失败：照原样抛出，交回 entry() 的 CancelledError 分支静默收场
             raise exc
+        # on_exception 在框架回滚 context_wrap 之前被调用，此刻上下文仍含
+        # 本轮已完成的工具轮次；先快照再抛，供重试中间件 / 失败收尾使用。
         raise AgentRunAborted(
-            f"Agent 运行失败，已按配置终止本轮（不回退纯对话）：{exc}"
+            f"Agent 运行失败，已按配置终止本轮（不回退纯对话）：{exc}",
+            context_snapshot=_working_context_snapshot(self),
         ) from exc
 
     return on_exception

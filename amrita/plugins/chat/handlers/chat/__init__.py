@@ -52,7 +52,7 @@ from amrita.plugins.chat.utils.lock import get_session_lock
 from amrita.plugins.chat.utils.preset import is_multimodal_enabled, resolve_preset
 from amrita.plugins.chat.utils.sql import get_uni_user_id
 
-from .adapter_retry import make_adapter_retry_middleware
+from .adapter_retry import make_adapter_retry_middleware, root_adapter_error
 from .lock import get_pending_mode_strategy
 from .message import build_user_input_safe, merge_user_inputs
 from .recovery import RecoveryResult, try_panic_recover
@@ -201,6 +201,12 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
         "event": event,
         "bot_config": config_manager.config,
     }
+    stream: StreamSession | None = None
+
+    def _reset_stream_attempt() -> None:
+        if stream is not None:
+            stream.reset_attempt()
+
     chat: CoreChatObject = CoreChatObject(
         train=train_dict,
         user_input=final_content,
@@ -211,7 +217,11 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
         exception_ignored=(ProcessException, MatcherException),
         agent_strategy=strategy,
         workflow=build_workflow(config.llm.agent_workflow),
-        middleware=make_adapter_retry_middleware(matcher, config.llm.adapter_retry_max),
+        middleware=make_adapter_retry_middleware(
+            matcher,
+            config.llm.adapter_retry_max,
+            on_retry=_reset_stream_attempt,
+        ),
         chat_man=bot_chat_manager,
         backend=BackendSlots(
             NoopAbilityBackend(),
@@ -258,6 +268,25 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
                 try:
                     async with chat.begin():
                         await chat
+                except AgentRunAborted as e:
+                    # 仅适配器重试耗尽才在会话锁内提交部分进度，非适配器失败继续走 panic 恢复
+                    if (
+                        e.context_snapshot is not None
+                        and root_adapter_error(e) is not None
+                    ):
+                        committed = await _commit_partial_progress(
+                            chat, e.context_snapshot
+                        )
+                        await matcher.send(
+                            "❌ 请求失败。（上下文已保存）"
+                            if committed
+                            else "❌ 请求失败。（上下文已回滚）"
+                        )
+                        logger.opt(exception=e, colors=True, raw=True).warning(
+                            "适配器请求重试耗尽，本轮终止"
+                        )
+                        return
+                    raise
                 finally:
                     current_uni_id.reset(token)
                     await stream.stop_monitor()
@@ -274,19 +303,6 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
             raise
 
         if isinstance(e, CancelledError):
-            return
-
-        # 适配器重试耗尽：保留失败前的上下文进度并如实提示，不走通用 panic 路径
-        if isinstance(e, AgentRunAborted) and e.context_snapshot is not None:
-            committed = await _commit_partial_progress(chat, e.context_snapshot)
-            await matcher.send(
-                "❌ 请求失败。（上下文已保存）"
-                if committed
-                else "❌ 请求失败。（上下文已回滚）"
-            )
-            logger.opt(exception=e, colors=True, raw=True).warning(
-                "适配器请求重试耗尽，本轮终止"
-            )
             return
 
         # Panic-Recover：触发事件让外部处理器决定是否恢复；恢复成功继续剩余管线（含 COMMIT_MEMORY）

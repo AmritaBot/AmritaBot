@@ -60,9 +60,14 @@ class ChatMemoryBackend(MemoryBackend):
         ]
         #  图片内容 -> 占位符（纯函数，不读库、不入库）
         fold_media_in_messages(memory.messages)
-        if self.memory_val.memory_json is not memory:
+        prev_memory = self.memory_val.memory_json
+        if prev_memory is not memory:
             self.memory_val.memory_json = memory
-        await self.repo.update_memory_data(self.memory_val)
+        try:
+            await self.repo.update_memory_data(self.memory_val)
+        except BaseException:
+            self.memory_val.memory_json = prev_memory
+            raise
 
 
 class NoopAbilityBackend(AbilityBackend):

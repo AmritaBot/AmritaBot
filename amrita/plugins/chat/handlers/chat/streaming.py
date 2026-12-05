@@ -103,6 +103,10 @@ class StreamSession:
         if self._monitor:
             await self._monitor.stop()
 
+    def reset_attempt(self) -> None:
+        """适配器重试前重置本次尝试的流式缓冲。"""
+        self._sender.reset_attempt()
+
     def mark_received(self) -> None:
         if self._monitor:
             self._monitor.mark_received()

@@ -138,6 +138,11 @@ class ChatStreamSender:
         self._pending_text = ""  # 普通文本先攒着，等 tool 事件或本轮结束再定性
         self._blocked = False  # cookie 熔断后置位，send_final 静默跳过
 
+    def reset_attempt(self) -> None:
+        """重试前清空未刷出的半截文本与思考缓冲，避免与新尝试的输出拼接重复。"""
+        self._pending_text = ""
+        self._reasoning.flush()
+
     async def _flush_pending_text(self, *, middle: bool) -> None:
         """把攒下的普通文本发出：tool 调用前的算中间消息，其余算正文。"""
         text = self._pending_text.strip()

@@ -218,16 +218,16 @@ wheels = [
 
 [[package]]
 name = "ambot-inlinectl"
-version = "0.2.1"
+version = "0.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "amctl" },
     { name = "amrita" },
     { name = "click" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/33/bd/f3477022a8863416621104f67989efcce9834672bbf00df2f44997969259/ambot_inlinectl-0.2.1.tar.gz", hash = "sha256:fa15d2a8382f5b65abe7bfcb54f80e740428ce4c0894291c8673c8da66a2ac52", size = 14830, upload-time = "2026-09-25T09:57:50.789Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/89/59f4eb3101c763bd5ab86749474331a69b3e4ce36a7dc754e1ba7a6a9c2e/ambot_inlinectl-0.2.2.tar.gz", hash = "sha256:7d155f8add700b67149de3a8cddae787383f36e7ae39fd9147d0902e7bd7fcd9", size = 15088, upload-time = "2026-10-06T13:34:57.622Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fd/f6/6309be3fb1f52063d69fa8827d59253307cd3c1e2d2af09ea19e656d515f/ambot_inlinectl-0.2.1-py3-none-any.whl", hash = "sha256:d948a4bb06fdc66a9b3ad286b8d2b7d369ba187b6082e2cfe6fa25b67a61475b", size = 15102, upload-time = "2026-09-25T09:57:49.879Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/0d/7b872bd628e3e0c4b876f6726193e89d862dfe85dbade7550656792f2d6d/ambot_inlinectl-0.2.2-py3-none-any.whl", hash = "sha256:159ecd26bb583697896d8105ba78234bbb37469da5ac954c82cc770964fd7ace", size = 15745, upload-time = "2026-10-06T13:34:56.567Z" },
 ]
 
 [[package]]
@@ -250,7 +250,7 @@ wheels = [
 
 [[package]]
 name = "amrita"
-version = "1.22.0"
+version = "1.22.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

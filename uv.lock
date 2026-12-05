@@ -250,7 +250,7 @@ wheels = [
 
 [[package]]
 name = "amrita"
-version = "1.22.0"
+version = "1.22.1"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
@@ -382,7 +382,7 @@ wheels = [
 
 [[package]]
 name = "amrita-sense"
-version = "1.1.3"
+version = "1.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiologic" },
@@ -393,9 +393,9 @@ dependencies = [
     { name = "loguru" },
     { name = "sniffio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/35/a8ba0323e64b02fbcaa131cd72a1418b2f3d7e4298224a6e330db38022c7/amrita_sense-1.1.3.tar.gz", hash = "sha256:12726c9aad0973369c7637eb4fd5841f633ce9f210400e72bd66caf25292e688", size = 146336, upload-time = "2026-10-08T15:47:24.31Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/42/fd/e4610d240bd93addabffd292fa6d5f154bcf4ef8bae6acc6c697d870f9a9/amrita_sense-1.2.1.tar.gz", hash = "sha256:f4b493147d7d8c23d860d31c0e581d0c58299e93118ea749e9373c8c5782f41d", size = 179959, upload-time = "2026-11-27T01:27:07.826Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f9/4e/4ea9337ea25f60f68d710bd31b42dae71402d8b068cb6e0e3892912502ac/amrita_sense-1.1.3-py3-none-any.whl", hash = "sha256:bf127ecad928c250e73ddc75931a3c8f32d97df6a95fb4085c5faa3b953c52f4", size = 128918, upload-time = "2026-10-08T15:47:23.101Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/4c/a90587a17e3c47d5ef92378da6b3f8043ca890c2a192ad9d5cd385b9a5a0/amrita_sense-1.2.1-py3-none-any.whl", hash = "sha256:c58da7f43c4d21145d0d9e303f7167ca5c3c612131eb434c8f6ab2121839d98c", size = 154868, upload-time = "2026-11-27T01:27:06.856Z" },
 ]
 
 [[package]]

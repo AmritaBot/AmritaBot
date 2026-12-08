@@ -1,4 +1,8 @@
-"""LitePerm 权限判定规则：基于归一化 Envelope 做用户与群组权限校验。"""
+"""LitePerm 权限判定规则：基于归一化 Envelope 做用户与群组权限校验。
+
+权限判定按主体取快照，快照在事件内复用、事件结束失效；写入路径经
+set_snapshot_invalidator 主动失效，保证改权后同一事件内的后续检查读到新状态。
+"""
 
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from ..models import (
     PERM_TYPE,
     DefaultPermissionGroupsEnum,
     PermissionStorage,
+    set_snapshot_invalidator,
 )
 from ..nodelib import Permissions
 
@@ -70,11 +75,7 @@ async def _(env: OptionalEnvelopeNBDep) -> None:
 
 @dataclass
 class _PermissionSnapshot:
-    """单个主体的权限视图。
-
-    一条事件可能同时触发多个 matcher，各自校验不同权限节点。按主体取一次快照，
-    让同一事件内的所有校验共用同一份数据，避免每个节点都重新读成员与权限组。
-    """
+    """某个主体在快照有效期内的权限视图。"""
 
     own: Permissions
     groups: tuple[Permissions, ...]
@@ -86,6 +87,15 @@ class _PermissionSnapshot:
 
 
 async def _load_snapshot(member_id: str, type: PERM_TYPE) -> _PermissionSnapshot:
+    """读取主体权限并构建快照。
+
+    Args:
+        member_id: 归一化主体 ID，已带平台前缀。
+        type: 主体类型，user 取用户权限，group 取群组权限。
+
+    Returns:
+        与主体当前权限一致的快照，权限字典均为副本，后续写入不会回灌进快照。
+    """
     store = PermissionStorage()
     own = await store.get_member_permission(member_id, type)
     related = await store.get_member_related_permission_groups(member_id, type)
@@ -94,28 +104,74 @@ async def _load_snapshot(member_id: str, type: PERM_TYPE) -> _PermissionSnapshot
         if type == "group"
         else DefaultPermissionGroupsEnum.default.value
     )
+    group_names = list(related.groups)
+    # 旧实现里 user 没有权限组时不套默认组，group 始终套用，这里保持原样
+    if group_names or type == "group":
+        group_names.append(default_group)
     groups: list[Permissions] = []
-    for group_name in (*related.groups, default_group):
+    for group_name in group_names:
         if not await store.permission_group_exists(group_name):
             logger.warning(f"权限组 {group_name} 不存在")
             continue
         group_data = await store.get_permission_group(group_name)
-        groups.append(Permissions(group_data.permissions))
-    return _PermissionSnapshot(Permissions(own.permissions), tuple(groups))
+        groups.append(Permissions((group_data.permissions or {}).copy()))
+    return _PermissionSnapshot(
+        Permissions((own.permissions or {}).copy()), tuple(groups)
+    )
 
 
 @alru_cache()
 async def _user_permission_snapshot(user_id: str) -> _PermissionSnapshot:
-    """按用户取权限快照，同一事件内重复校验命中缓存。"""
+    """取用户权限快照并缓存。
+
+    Args:
+        user_id: 归一化用户 ID。
+
+    Returns:
+        该用户的权限快照。
+
+    副作用:
+        读取 PermissionStorage 的成员与权限组缓存，并把结果放入进程内缓存。
+    """
     logger.debug(f"正在加载用户权限快照 {user_id}")
     return await _load_snapshot(user_id, "user")
 
 
 @alru_cache()
 async def _group_permission_snapshot(group_id: str) -> _PermissionSnapshot:
-    """按群组取权限快照，同一事件内重复校验命中缓存。"""
+    """取群组权限快照并缓存。
+
+    Args:
+        group_id: 归一化群组 ID。
+
+    Returns:
+        该群组的权限快照。
+
+    副作用:
+        读取 PermissionStorage 的成员与权限组缓存，并把结果放入进程内缓存。
+    """
     logger.debug(f"正在加载群组权限快照 {group_id}")
     return await _load_snapshot(group_id, "group")
+
+
+def _invalidate_snapshot(kind: PERM_TYPE | None, member_id: str = "") -> None:
+    """改权后失效快照，供 PermissionStorage 写入路径回调。
+
+    Args:
+        kind: 主体类型；为 None 时清空全部快照。
+        member_id: 要失效的主体 ID，kind 为 None 时忽略。
+    """
+    if kind is None:
+        _user_permission_snapshot.cache_clear()
+        _group_permission_snapshot.cache_clear()
+        return
+    if kind == "group":
+        _group_permission_snapshot.cache_invalidate(member_id)
+    else:
+        _user_permission_snapshot.cache_invalidate(member_id)
+
+
+set_snapshot_invalidator(_invalidate_snapshot)
 
 
 @dataclass

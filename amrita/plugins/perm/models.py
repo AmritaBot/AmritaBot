@@ -1,4 +1,5 @@
 from abc import ABC
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal
@@ -24,6 +25,25 @@ from amrita.plugins.perm import nodelib
 from amrita.plugins.perm.config import DataManager
 
 PERM_TYPE = Literal["group", "user"]
+SnapshotInvalidator = Callable[[PERM_TYPE | None, str], None]
+
+_snapshot_invalidator: SnapshotInvalidator | None = None
+
+
+def set_snapshot_invalidator(invalidator: SnapshotInvalidator | None) -> None:
+    """登记事件级权限快照的失效回调。
+
+    Args:
+        invalidator: 回调函数，参数为主体类型与主体 ID；类型为 None 时清空全部。
+    """
+    global _snapshot_invalidator
+    _snapshot_invalidator = invalidator
+
+
+def _notify_snapshot_invalidator(kind: PERM_TYPE | None, member_id: str = "") -> None:
+    """通知权限快照失效，未登记回调时静默跳过。"""
+    if _snapshot_invalidator is not None:
+        _snapshot_invalidator(kind, member_id)
 
 
 class DefaultPermissionGroupsEnum(str, Enum):
@@ -272,6 +292,7 @@ class PermissionStorage:
         async with self._make_lock(str((member_id, type))):
             self._cached_member_permission_data.pop((member_id, type), None)
             self._cached_member_to_permission_group_data.pop((member_id, type), None)
+        _notify_snapshot_invalidator(type, member_id)
 
     async def expire_permission_group_cache(
         self,
@@ -285,6 +306,7 @@ class PermissionStorage:
         """
         async with self._make_lock(group_name):
             self._cached_permission_group_data.pop(group_name, None)
+        _notify_snapshot_invalidator(None)
 
     async def expire_member_permission_cache_all(
         self,
@@ -294,6 +316,7 @@ class PermissionStorage:
         """
         self._cached_member_permission_data.clear()
         self._cached_member_to_permission_group_data.clear()
+        _notify_snapshot_invalidator(None)
 
     async def expire_permission_group_cache_all(
         self,
@@ -302,6 +325,7 @@ class PermissionStorage:
         使所有权限组缓存失效
         """
         self._cached_permission_group_data.clear()
+        _notify_snapshot_invalidator(None)
 
     async def expire_cache_all(self):
         """
@@ -607,6 +631,7 @@ class PermissionStorage:
         """
         async with self._make_lock(group_name):
             self._cached_permission_group_data.pop(group_name, None)
+            _notify_snapshot_invalidator(None)
             async with get_session() as session:
                 stmt = select(PermissionGroup).where(
                     PermissionGroup.group_name == group_name

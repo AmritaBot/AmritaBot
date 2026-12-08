@@ -104,10 +104,8 @@ async def _load_snapshot(member_id: str, type: PERM_TYPE) -> _PermissionSnapshot
         if type == "group"
         else DefaultPermissionGroupsEnum.default.value
     )
-    group_names = list(related.groups)
-    # 旧实现里 user 没有权限组时不套默认组，group 始终套用，这里保持原样
-    if group_names or type == "group":
-        group_names.append(default_group)
+    # 默认组对所有主体生效，user 未分组时同样套用，与 default 的语义一致
+    group_names = list(dict.fromkeys((*related.groups, default_group)))
     groups: list[Permissions] = []
     for group_name in group_names:
         if not await store.permission_group_exists(group_name):

@@ -18,6 +18,7 @@ from amrita.platform.shim import envelope_from
 
 from ..identity import envelope_group_member_id, envelope_user_member_id
 from ..models import (
+    PERM_TYPE,
     DefaultPermissionGroupsEnum,
     PermissionStorage,
 )
@@ -25,7 +26,8 @@ from ..nodelib import Permissions
 
 PermTarget = Envelope | Event | None
 
-_event_to_keys: dict[str, set[tuple[str, str, str, bool]]] = {}
+# 事件去重键 -> 该事件内需要失效的权限快照主体 (kind, member_id)
+_event_to_keys: dict[str, set[tuple[str, str]]] = {}
 
 
 def _resolve_envelope(target: PermTarget) -> Envelope | None:
@@ -59,56 +61,61 @@ async def _(env: OptionalEnvelopeNBDep) -> None:
     entries = _event_to_keys.pop(token, None)
     if not entries:
         return
-    for kind, member_id, permission, only_group in entries:
+    for kind, member_id in entries:
         if kind == "group":
-            _check_group_permission_with_cache.cache_invalidate(
-                member_id, permission, only_group
-            )
+            _group_permission_snapshot.cache_invalidate(member_id)
         else:
-            _check_user_permission_with_cache.cache_invalidate(member_id, permission)
+            _user_permission_snapshot.cache_invalidate(member_id)
+
+
+@dataclass
+class _PermissionSnapshot:
+    """单个主体的权限视图。
+
+    一条事件可能同时触发多个 matcher，各自校验不同权限节点。按主体取一次快照，
+    让同一事件内的所有校验共用同一份数据，避免每个节点都重新读成员与权限组。
+    """
+
+    own: Permissions
+    groups: tuple[Permissions, ...]
+
+    def has(self, perm: str) -> bool:
+        return self.own.check_permission(perm) or any(
+            group.check_permission(perm) for group in self.groups
+        )
+
+
+async def _load_snapshot(member_id: str, type: PERM_TYPE) -> _PermissionSnapshot:
+    store = PermissionStorage()
+    own = await store.get_member_permission(member_id, type)
+    related = await store.get_member_related_permission_groups(member_id, type)
+    default_group = (
+        DefaultPermissionGroupsEnum.default_group.value
+        if type == "group"
+        else DefaultPermissionGroupsEnum.default.value
+    )
+    groups: list[Permissions] = []
+    for group_name in (*related.groups, default_group):
+        if not await store.permission_group_exists(group_name):
+            logger.warning(f"权限组 {group_name} 不存在")
+            continue
+        group_data = await store.get_permission_group(group_name)
+        groups.append(Permissions(group_data.permissions))
+    return _PermissionSnapshot(Permissions(own.permissions), tuple(groups))
 
 
 @alru_cache()
-async def _check_user_permission_with_cache(user_id: str, perm: str) -> bool:
-    """检查用户权限的缓存函数。"""
-    store = PermissionStorage()
-    user_data = await store.get_member_permission(user_id, "user")
-    logger.debug(f"正在检查用户权限 {user_id}:{perm}")
-
-    if perm_groups := (
-        await store.get_member_related_permission_groups(user_id, "user")
-    ).groups:
-        logger.info(f"正在检查用户权限组，用户ID：{user_id}")
-        for permg in (*perm_groups, DefaultPermissionGroupsEnum.default.value):
-            logger.debug(f"正在检查用户权限组 {permg}，用户ID：{user_id}")
-            if not await store.permission_group_exists(permg):
-                logger.warning(f"权限组 {permg} 不存在")
-                continue
-            group_data = await store.get_permission_group(permg)
-            if Permissions(group_data.permissions).check_permission(perm):
-                return True
-    return Permissions(user_data.permissions).check_permission(perm)
+async def _user_permission_snapshot(user_id: str) -> _PermissionSnapshot:
+    """按用户取权限快照，同一事件内重复校验命中缓存。"""
+    logger.debug(f"正在加载用户权限快照 {user_id}")
+    return await _load_snapshot(user_id, "user")
 
 
 @alru_cache()
-async def _check_group_permission_with_cache(
-    group_id: str, perm: str, only_group: bool
-) -> bool:
-    """检查群组权限的缓存函数。"""
-    store = PermissionStorage()
-    group_data = await store.get_member_permission(member_id=group_id, type="group")
-    logger.debug(f"正在检查群组权限 {group_id} {perm}")
-    if permd := await store.get_member_related_permission_groups(group_id, "group"):
-        for permg in (*permd.groups, DefaultPermissionGroupsEnum.default_group.value):
-            logger.debug(f"正在检查群组 {group_id} 的权限组 {permg}")
-            if not await store.permission_group_exists(permg):
-                logger.warning(f"权限组 {permg} 不存在")
-                continue
-            data = await store.get_permission_group(permg)
-            if Permissions(data.permissions).check_permission(perm):
-                return True
-
-    return Permissions(group_data.permissions).check_permission(perm)
+async def _group_permission_snapshot(group_id: str) -> _PermissionSnapshot:
+    """按群组取权限快照，同一事件内重复校验命中缓存。"""
+    logger.debug(f"正在加载群组权限快照 {group_id}")
+    return await _load_snapshot(group_id, "group")
 
 
 @dataclass
@@ -152,8 +159,8 @@ class UserPermissionChecker(PermissionChecker):
             return False
         user_id = envelope_user_member_id(env)
         if token := _cache_token(env):
-            _event_to_keys.setdefault(token, set()).add(("user", user_id, perm, False))
-        return await _check_user_permission_with_cache(user_id, perm)
+            _event_to_keys.setdefault(token, set()).add(("user", user_id))
+        return (await _user_permission_snapshot(user_id)).has(perm)
 
 
 @dataclass
@@ -178,10 +185,8 @@ class GroupPermissionChecker(PermissionChecker):
             return not self.only_group
         group_id = envelope_group_member_id(env)
         if token := _cache_token(env):
-            _event_to_keys.setdefault(token, set()).add(
-                ("group", group_id, perm, self.only_group)
-            )
-        return await _check_group_permission_with_cache(group_id, perm, self.only_group)
+            _event_to_keys.setdefault(token, set()).add(("group", group_id))
+        return (await _group_permission_snapshot(group_id)).has(perm)
 
 
 async def has_any_permission(target: PermTarget, permission: str) -> bool:

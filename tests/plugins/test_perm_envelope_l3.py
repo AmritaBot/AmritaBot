@@ -109,14 +109,14 @@ def test_perm_rules_work_with_cross_platform_envelope_and_isolation():
     from amrita.plugins.perm.API.rules import (
         GroupPermissionChecker,
         UserPermissionChecker,
-        _check_group_permission_with_cache,
-        _check_user_permission_with_cache,
         _event_to_keys,
+        _group_permission_snapshot,
+        _user_permission_snapshot,
         has_any_permission,
     )
 
-    _check_group_permission_with_cache.cache_clear()
-    _check_user_permission_with_cache.cache_clear()
+    _group_permission_snapshot.cache_clear()
+    _user_permission_snapshot.cache_clear()
     _event_to_keys.clear()
 
     tg_group_env = Envelope(

@@ -55,8 +55,8 @@ class Sender(Protocol):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> str:
-        """发送富消息体，返回消息 id。"""
+    ) -> tuple[str, ...]:
+        """发送富消息体，返回发送产生的消息 id 元组（不支持的能力显式抛 CapabilityMissing）。"""
         ...
 
     async def send_forward(

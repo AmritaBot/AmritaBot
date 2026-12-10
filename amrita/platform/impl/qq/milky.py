@@ -31,6 +31,7 @@ from ...ports import (
     CAP_TEXT,
     CAP_THREAD,
     BaseSender,
+    CapabilityMissing,
 )
 from .common import QQ, SegmentLike, dedupe_key, normalize_role, segment_to_part
 
@@ -183,9 +184,10 @@ class MilkySender(BaseSender):
         if thread is not None:
             self._require(CAP_THREAD)
         if reply_to and self.supports(CAP_REPLY):
-            return await self.send_parts(
+            ids = await self.send_parts(
                 (Part(kind="reply", value=reply_to), Part(kind="text", value=text))
             )
+            return ids[0] if ids else ""
         return await self._send(text)
 
     async def send_parts(
@@ -194,12 +196,13 @@ class MilkySender(BaseSender):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> str:
+    ) -> tuple[str, ...]:
         self._require(CAP_TEXT)
         if thread is not None:
             self._require(CAP_THREAD)
         message = self._build_message(parts, reply_to=reply_to)
-        return await self._send(message)
+        msg_id = await self._send(message)
+        return (msg_id,) if msg_id else ()
 
     async def send_forward(
         self,
@@ -270,33 +273,55 @@ class MilkySender(BaseSender):
             return False
         return True
 
+    def _validate_parts(
+        self, parts: Sequence[Part], *, reply_to: str | None = None
+    ) -> None:
+        if reply_to:
+            self._require(CAP_REPLY)
+        for part in parts:
+            match part.kind:
+                case "text":
+                    self._require(CAP_TEXT)
+                case "image":
+                    self._require(CAP_IMAGE)
+                case "at":
+                    self._require(CAP_AT)
+                case "reply":
+                    self._require(CAP_REPLY)
+                case _:
+                    raise CapabilityMissing(
+                        f"platform does not support part kind {part.kind!r}: "
+                        f"{sorted(self.capabilities)}"
+                    )
+
     def _build_message(
         self, parts: Sequence[Part], *, reply_to: str | None = None
     ) -> str | _MilkyOutgoing:
+        self._validate_parts(parts, reply_to=reply_to)
         factories = _load_factories()
         if factories is None:
-            # 没装适配器时退化为纯文本拼接，至少不阻塞单测与文本链路。
-            return "".join(part.value for part in parts if part.kind == "text")
+            if reply_to or any(part.kind != "text" for part in parts):
+                raise CapabilityMissing(
+                    "milky adapter is required to send non-text parts or replies"
+                )
+            # 没装适配器时纯文本片段仍可拼接发送，不阻塞单测与文本链路。
+            return "".join(part.value for part in parts)
         message_factory, fragments = factories
         segments: list[_MilkyOutgoing] = []
-        if reply_to and self.supports(CAP_REPLY):
+        if reply_to:
             segments.append(fragments.reply(int(reply_to)))
         for part in parts:
             match part.kind:
                 case "text":
                     segments.append(fragments.text(part.value))
-                case "image" if self.supports(CAP_IMAGE):
+                case "image":
                     segments.append(fragments.image(part.value))
-                case "at" if self.supports(CAP_AT) and part.value == "all":
+                case "at" if part.value == "all":
                     segments.append(fragments.mention_all())
-                case "at" if self.supports(CAP_AT):
-                    segments.append(fragments.mention(int(part.value)))
                 case "at":
-                    segments.append(fragments.text(f"@{part.value} "))
-                case "reply" if self.supports(CAP_REPLY):
+                    segments.append(fragments.mention(int(part.value)))
+                case "reply":
                     segments.append(fragments.reply(int(part.value)))
-                case _:
-                    segments.append(fragments.text(part.value))
         return message_factory(segments)
 
     async def _send(

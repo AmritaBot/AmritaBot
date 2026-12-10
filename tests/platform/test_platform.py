@@ -294,7 +294,7 @@ def test_milky_sender_parts_degrades_to_text_without_adapter():
     async def run():
         from amrita.platform.dto import Part
 
-        assert await sender.send_parts((Part(kind="text", value="hi"),)) == "901"
+        assert await sender.send_parts((Part(kind="text", value="hi"),)) == ("901",)
 
     asyncio.run(run())
     assert bot.calls[0][0] == "send_group_message"
@@ -521,16 +521,13 @@ def test_milky_real_adapter_send_builds_native_segments():
 
     async def run():
         assert await sender.send_text("收到", reply_to="55") == "901"
-        assert (
-            await sender.send_parts(
-                [
-                    Part(kind="text", value="图文 "),
-                    Part(kind="image", value="https://x/y.png"),
-                    Part(kind="at", value="999"),
-                ]
-            )
-            == "901"
-        )
+        assert await sender.send_parts(
+            [
+                Part(kind="text", value="图文 "),
+                Part(kind="image", value="https://x/y.png"),
+                Part(kind="at", value="999"),
+            ]
+        ) == ("901",)
         assert await sender.recall("901") is True
 
     asyncio.run(run())

@@ -9,6 +9,7 @@ from nonebot.adapters import Bot
 
 from ...dto import CHANNEL, GROUP, Part, Scope
 from ...ports import (
+    CAP_AT,
     CAP_EDIT,
     CAP_IMAGE,
     CAP_RECALL,
@@ -17,6 +18,7 @@ from ...ports import (
     CAP_THREAD,
     CAP_TYPING,
     BaseSender,
+    CapabilityMissing,
 )
 from .api import Outgoing, TelegramAPI, chat_id, load_api, thread_id
 
@@ -137,18 +139,25 @@ class TelegramSender(BaseSender):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> str:
+    ) -> tuple[str, ...]:
         self._require(CAP_TEXT)
+        if thread is not None:
+            self._require(CAP_THREAD)
+        self._validate_parts(parts, reply_to=reply_to)
         api = load_api()
         if api is None:
-            return await self._send_plain(
-                "".join(p.value for p in parts if p.kind == "text"), thread=thread
+            if reply_to or any(part.kind != "text" for part in parts):
+                raise CapabilityMissing(
+                    "telegram adapter is required to send non-text parts or replies"
+                )
+            return await self._send_plain_ids(
+                "".join(p.value for p in parts), thread=thread
             )
         reply_id = self._resolve_reply_id(parts, reply_to)
         groups = self._group_parts(parts)
         if not groups:
-            return ""  # 只有引用段没有正文，发出去只会被 Telegram 拒
-        first_id = ""
+            return ()  # 只有引用段没有正文，发出去只会被 Telegram 拒
+        sent_ids: list[str] = []
         for index, group in enumerate(groups):
             segments: list[Outgoing] = []
             if index == 0 and reply_id is not None:
@@ -159,10 +168,8 @@ class TelegramSender(BaseSender):
                     segments.append(segment)
             if not segments:
                 continue
-            message_id = await self._send(api.Message(segments), thread=thread)
-            if index == 0:
-                first_id = message_id
-        return first_id
+            sent_ids.extend(await self._send_ids(api.Message(segments), thread=thread))
+        return tuple(sent_ids)
 
     async def recall(self, message_id: str) -> bool:
         if not self.supports(CAP_RECALL):
@@ -205,23 +212,44 @@ class TelegramSender(BaseSender):
         except Exception:  # 输入指示失败不值得打断主链路
             return
 
+    def _validate_parts(
+        self, parts: Sequence[Part], *, reply_to: str | None = None
+    ) -> None:
+        if reply_to:
+            self._require(CAP_REPLY)
+        for part in parts:
+            match part.kind:
+                case "text":
+                    self._require(CAP_TEXT)
+                case "reply":
+                    self._require(CAP_REPLY)
+                case "image":
+                    self._require(CAP_IMAGE)
+                case "at":
+                    self._require(CAP_AT)
+                case _ if part.kind in _MEDIA_KINDS:
+                    continue
+                case _:
+                    raise CapabilityMissing(
+                        f"platform does not support part kind {part.kind!r}: "
+                        f"{sorted(self.capabilities)}"
+                    )
+
     def _segment(self, part: Part, tg: TelegramAPI) -> Outgoing | None:
         match part.kind:
             case "text":
                 return tg.Entity.text(part.value)
             case "reply":
                 return None  # 引用已统一处理，避免重复 ReplyParameters
-            case "at":
-                # Telegram 只能按 username 提及；裸数字 id 发出去就是假 @，直接不生成
-                return (
-                    None if part.value.isdigit() else tg.Entity.text(f"@{part.value} ")
-                )
             case _ if part.kind in _MEDIA_KINDS:
                 # 一律用 File：UnCombinFile 走 adapter 的 others 分支会把参数名写成 file，
                 # Telegram 只认 sticker=/video_note=，单独成条由 _group_parts 保证
                 return tg.File(_MEDIA_KINDS[part.kind], {"file": _part_value(part)})
             case _:
-                return tg.Entity.text(part.value)
+                raise CapabilityMissing(
+                    f"platform does not support part kind {part.kind!r}: "
+                    f"{sorted(self.capabilities)}"
+                )
 
     def _group_parts(self, parts: Sequence[Part]) -> list[list[Part]]:
         """把 parts 切成若干条可发送的消息，贴纸/视频留言与超长文本各自成条。"""
@@ -271,28 +299,42 @@ class TelegramSender(BaseSender):
         except (TypeError, ValueError):
             return None
 
-    async def _send(self, message: Outgoing, *, thread: str | None) -> str:
-        """相册会返回多条消息 id，契约只带得回第一条，其余不跟踪。"""
+    async def _send_ids(
+        self, message: Outgoing, *, thread: str | None
+    ) -> tuple[str, ...]:
         resp = await self._bot.send_to(
             chat_id(self.scope),
             message,
             message_thread_id=thread_id(self.scope, thread),
         )
         if isinstance(resp, Sequence) and not isinstance(resp, str | bytes):
-            resp = resp[0] if resp else None
-        return str(getattr(resp, "message_id", "") or "")
+            ids = [str(getattr(item, "message_id", "") or "") for item in resp]
+            return tuple(mid for mid in ids if mid)
+        mid = str(getattr(resp, "message_id", "") or "")
+        return (mid,) if mid else ()
 
-    async def _send_plain(self, text: str, *, thread: str | None) -> str:
-        first_id = ""
-        for index, chunk in enumerate(_chunks(text)):
+    async def _send(self, message: Outgoing, *, thread: str | None) -> str:
+        ids = await self._send_ids(message, thread=thread)
+        return ids[0] if ids else ""
+
+    async def _send_plain_ids(
+        self, text: str, *, thread: str | None
+    ) -> tuple[str, ...]:
+        ids: list[str] = []
+        for chunk in _chunks(text):
             resp = await self._bot.send_message(
                 chat_id=chat_id(self.scope),
                 text=chunk,
                 message_thread_id=thread_id(self.scope, thread),
             )
-            if index == 0:
-                first_id = str(getattr(resp, "message_id", "") or "")
-        return first_id
+            mid = str(getattr(resp, "message_id", "") or "")
+            if mid:
+                ids.append(mid)
+        return tuple(ids)
+
+    async def _send_plain(self, text: str, *, thread: str | None) -> str:
+        ids = await self._send_plain_ids(text, thread=thread)
+        return ids[0] if ids else ""
 
 
 __all__ = ["TelegramBot", "TelegramSender"]

@@ -1,4 +1,8 @@
-"""LitePerm 权限判定规则：基于归一化 Envelope 做用户与群组权限校验。"""
+"""LitePerm 权限判定规则：基于归一化 Envelope 做用户与群组权限校验。
+
+权限判定按主体取快照，快照在事件内复用、事件结束失效；写入路径经
+set_snapshot_invalidator 主动失效，保证改权后同一事件内的后续检查读到新状态。
+"""
 
 from __future__ import annotations
 
@@ -18,14 +22,17 @@ from amrita.platform.shim import envelope_from
 
 from ..identity import envelope_group_member_id, envelope_user_member_id
 from ..models import (
+    PERM_TYPE,
     DefaultPermissionGroupsEnum,
     PermissionStorage,
+    set_snapshot_invalidator,
 )
 from ..nodelib import Permissions
 
 PermTarget = Envelope | Event | None
 
-_event_to_keys: dict[str, set[tuple[str, str, str, bool]]] = {}
+# 事件去重键 -> 该事件内需要失效的权限快照主体 (kind, member_id)
+_event_to_keys: dict[str, set[tuple[str, str]]] = {}
 
 
 def _resolve_envelope(target: PermTarget) -> Envelope | None:
@@ -59,56 +66,110 @@ async def _(env: OptionalEnvelopeNBDep) -> None:
     entries = _event_to_keys.pop(token, None)
     if not entries:
         return
-    for kind, member_id, permission, only_group in entries:
+    for kind, member_id in entries:
         if kind == "group":
-            _check_group_permission_with_cache.cache_invalidate(
-                member_id, permission, only_group
-            )
+            _group_permission_snapshot.cache_invalidate(member_id)
         else:
-            _check_user_permission_with_cache.cache_invalidate(member_id, permission)
+            _user_permission_snapshot.cache_invalidate(member_id)
+
+
+@dataclass
+class _PermissionSnapshot:
+    """某个主体在快照有效期内的权限视图。"""
+
+    own: Permissions
+    groups: tuple[Permissions, ...]
+
+    def has(self, perm: str) -> bool:
+        return self.own.check_permission(perm) or any(
+            group.check_permission(perm) for group in self.groups
+        )
+
+
+async def _load_snapshot(member_id: str, type: PERM_TYPE) -> _PermissionSnapshot:
+    """读取主体权限并构建快照。
+
+    Args:
+        member_id: 归一化主体 ID，已带平台前缀。
+        type: 主体类型，user 取用户权限，group 取群组权限。
+
+    Returns:
+        与主体当前权限一致的快照，权限字典均为副本，后续写入不会回灌进快照。
+    """
+    store = PermissionStorage()
+    own = await store.get_member_permission(member_id, type)
+    related = await store.get_member_related_permission_groups(member_id, type)
+    default_group = (
+        DefaultPermissionGroupsEnum.default_group.value
+        if type == "group"
+        else DefaultPermissionGroupsEnum.default.value
+    )
+    # 默认组对所有主体生效，user 未分组时同样套用，与 default 的语义一致
+    group_names = list(dict.fromkeys((*related.groups, default_group)))
+    groups: list[Permissions] = []
+    for group_name in group_names:
+        if not await store.permission_group_exists(group_name):
+            logger.warning(f"权限组 {group_name} 不存在")
+            continue
+        group_data = await store.get_permission_group(group_name)
+        groups.append(Permissions((group_data.permissions or {}).copy()))
+    return _PermissionSnapshot(
+        Permissions((own.permissions or {}).copy()), tuple(groups)
+    )
 
 
 @alru_cache()
-async def _check_user_permission_with_cache(user_id: str, perm: str) -> bool:
-    """检查用户权限的缓存函数。"""
-    store = PermissionStorage()
-    user_data = await store.get_member_permission(user_id, "user")
-    logger.debug(f"正在检查用户权限 {user_id}:{perm}")
+async def _user_permission_snapshot(user_id: str) -> _PermissionSnapshot:
+    """取用户权限快照并缓存。
 
-    if perm_groups := (
-        await store.get_member_related_permission_groups(user_id, "user")
-    ).groups:
-        logger.info(f"正在检查用户权限组，用户ID：{user_id}")
-        for permg in (*perm_groups, DefaultPermissionGroupsEnum.default.value):
-            logger.debug(f"正在检查用户权限组 {permg}，用户ID：{user_id}")
-            if not await store.permission_group_exists(permg):
-                logger.warning(f"权限组 {permg} 不存在")
-                continue
-            group_data = await store.get_permission_group(permg)
-            if Permissions(group_data.permissions).check_permission(perm):
-                return True
-    return Permissions(user_data.permissions).check_permission(perm)
+    Args:
+        user_id: 归一化用户 ID。
+
+    Returns:
+        该用户的权限快照。
+
+    副作用:
+        读取 PermissionStorage 的成员与权限组缓存，并把结果放入进程内缓存。
+    """
+    logger.debug(f"正在加载用户权限快照 {user_id}")
+    return await _load_snapshot(user_id, "user")
 
 
 @alru_cache()
-async def _check_group_permission_with_cache(
-    group_id: str, perm: str, only_group: bool
-) -> bool:
-    """检查群组权限的缓存函数。"""
-    store = PermissionStorage()
-    group_data = await store.get_member_permission(member_id=group_id, type="group")
-    logger.debug(f"正在检查群组权限 {group_id} {perm}")
-    if permd := await store.get_member_related_permission_groups(group_id, "group"):
-        for permg in (*permd.groups, DefaultPermissionGroupsEnum.default_group.value):
-            logger.debug(f"正在检查群组 {group_id} 的权限组 {permg}")
-            if not await store.permission_group_exists(permg):
-                logger.warning(f"权限组 {permg} 不存在")
-                continue
-            data = await store.get_permission_group(permg)
-            if Permissions(data.permissions).check_permission(perm):
-                return True
+async def _group_permission_snapshot(group_id: str) -> _PermissionSnapshot:
+    """取群组权限快照并缓存。
 
-    return Permissions(group_data.permissions).check_permission(perm)
+    Args:
+        group_id: 归一化群组 ID。
+
+    Returns:
+        该群组的权限快照。
+
+    副作用:
+        读取 PermissionStorage 的成员与权限组缓存，并把结果放入进程内缓存。
+    """
+    logger.debug(f"正在加载群组权限快照 {group_id}")
+    return await _load_snapshot(group_id, "group")
+
+
+def _invalidate_snapshot(kind: PERM_TYPE | None, member_id: str = "") -> None:
+    """改权后失效快照，供 PermissionStorage 写入路径回调。
+
+    Args:
+        kind: 主体类型；为 None 时清空全部快照。
+        member_id: 要失效的主体 ID，kind 为 None 时忽略。
+    """
+    if kind is None:
+        _user_permission_snapshot.cache_clear()
+        _group_permission_snapshot.cache_clear()
+        return
+    if kind == "group":
+        _group_permission_snapshot.cache_invalidate(member_id)
+    else:
+        _user_permission_snapshot.cache_invalidate(member_id)
+
+
+set_snapshot_invalidator(_invalidate_snapshot)
 
 
 @dataclass
@@ -152,8 +213,8 @@ class UserPermissionChecker(PermissionChecker):
             return False
         user_id = envelope_user_member_id(env)
         if token := _cache_token(env):
-            _event_to_keys.setdefault(token, set()).add(("user", user_id, perm, False))
-        return await _check_user_permission_with_cache(user_id, perm)
+            _event_to_keys.setdefault(token, set()).add(("user", user_id))
+        return (await _user_permission_snapshot(user_id)).has(perm)
 
 
 @dataclass
@@ -178,10 +239,8 @@ class GroupPermissionChecker(PermissionChecker):
             return not self.only_group
         group_id = envelope_group_member_id(env)
         if token := _cache_token(env):
-            _event_to_keys.setdefault(token, set()).add(
-                ("group", group_id, perm, self.only_group)
-            )
-        return await _check_group_permission_with_cache(group_id, perm, self.only_group)
+            _event_to_keys.setdefault(token, set()).add(("group", group_id))
+        return (await _group_permission_snapshot(group_id)).has(perm)
 
 
 async def has_any_permission(target: PermTarget, permission: str) -> bool:

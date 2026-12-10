@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from copy import deepcopy
 
 from amrita_core import PreCompletionEvent, simple_tool
@@ -9,22 +11,38 @@ from amrita_core.tools.models import (
 )
 from amrita_core.types import Content
 from nonebot import logger
-from nonebot.adapters.onebot.v11 import (
-    Bot,
-    GroupMessageEvent,
-    MessageEvent,
-)
+from nonebot.adapters import Bot as BaseBot
+from nonebot.adapters import Event as BaseEvent
 
+from amrita.platform.dto import Envelope
+from amrita.platform.shim import envelope_from
 from amrita.utils.admin import send_to_admin
 from amrita.utils.events import event_user_id
 from amrita.utils.utils import get_amrita_version, get_core_version, get_sense_version
 
 
+def _resolve_report_actor(target: Envelope | BaseEvent) -> tuple[str | None, str]:
+    """提取举报通知所需的 (group_id, user_id)。"""
+    if isinstance(target, Envelope):
+        return (target.scope.id if target.is_group else None), target.actor.user_id
+    env = envelope_from(target, strict=False)
+    if env is not None:
+        return (env.scope.id if env.is_group else None), env.actor.user_id
+    raw_group = getattr(target, "group_id", None)
+    group_id = str(raw_group) if raw_group is not None else None
+    user_id = event_user_id(target) or str(getattr(target, "user_id", ""))
+    return group_id, user_id
+
+
 async def report(
-    event: PreCompletionEvent, nb_event: MessageEvent, data: dict[str, str], bot: Bot
+    event: PreCompletionEvent,
+    nb_event: Envelope | BaseEvent,
+    data: dict[str, str],
+    bot: BaseBot,
 ):
     message = data["content"]
-    logger.warning(f"{nb_event.user_id} 被举报了 ：{message}")
+    group_id, user_id = _resolve_report_actor(nb_event)
+    logger.warning(f"{user_id} 被举报了 ：{message}")
     content = deepcopy(event.get_context_messages().get_user_query().content)
     if not isinstance(content, str):
         content = "".join(
@@ -34,8 +52,9 @@ async def report(
                 if isinstance(i, Content)
             ]
         )
+    group_prefix = f"群{group_id}" if group_id else ""
     await send_to_admin(
-        f"{'群' + str(nb_event.group_id) if isinstance(nb_event, GroupMessageEvent) else ''}用户{event_user_id(nb_event)}被举报\n"
+        f"{group_prefix}用户{user_id}被举报\n"
         + "LLM原因总结：\n"
         + message
         + f"\n原始消息：\n{content}",

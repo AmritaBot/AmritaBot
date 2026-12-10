@@ -46,6 +46,7 @@ from ...ports import (
     CAP_TEXT,
     CAP_THREAD,
     BaseSender,
+    CapabilityMissing,
 )
 from .common import QQ, dedupe_key, normalize_role, segments_to_parts
 
@@ -94,28 +95,34 @@ class OneBotSender(BaseSender):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> str:
+    ) -> tuple[str, ...]:
         if thread is not None:
             self._require(CAP_THREAD)
         segments: list[MessageSegment] = []
-        if reply_to and self.supports(CAP_REPLY):
+        if reply_to:
+            self._require(CAP_REPLY)
             segments.append(MessageSegment.reply(int(reply_to)))
         for part in parts:
             match part.kind:
                 case "text":
+                    self._require(CAP_TEXT)
                     segments.append(MessageSegment.text(part.value))
-                case "image" if self.supports(CAP_IMAGE):
+                case "image":
+                    self._require(CAP_IMAGE)
                     segments.append(MessageSegment.image(part.value))
-                case "at" if self.supports(CAP_AT):
-                    segments.append(MessageSegment.at(part.value))
                 case "at":
-                    # 私聊没有 @ 语义，降级成文本。
-                    segments.append(MessageSegment.text(f"@{part.value} "))
-                case "reply" if self.supports(CAP_REPLY):
+                    self._require(CAP_AT)
+                    segments.append(MessageSegment.at(part.value))
+                case "reply":
+                    self._require(CAP_REPLY)
                     segments.append(MessageSegment.reply(int(part.value)))
                 case _:
-                    segments.append(MessageSegment.text(part.value))
-        return await self._send(Message(segments))
+                    raise CapabilityMissing(
+                        f"platform does not support part kind {part.kind!r}: "
+                        f"{sorted(self.capabilities)}"
+                    )
+        msg_id = await self._send(Message(segments))
+        return (msg_id,) if msg_id else ()
 
     async def send_forward(
         self,

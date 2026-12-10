@@ -237,14 +237,14 @@ def test_mock_sticker_is_a_separate_request():
     assert "caption" not in sticker or sticker["caption"] is None
 
 
-def test_mock_numeric_mention_produces_no_entities():
+def test_mock_numeric_mention_raises_capability_missing():
+    from amrita.platform.ports import CapabilityMissing
+
     bot, sender = _sender()
 
-    asyncio.run(sender.send_parts([Part("text", "hi "), Part("at", "888")]))
-
-    (payload,) = bot.payloads("send_message")
-    assert payload["text"] == "hi "
-    assert not payload.get("entities")
+    with pytest.raises(CapabilityMissing):
+        asyncio.run(sender.send_parts([Part("text", "hi "), Part("at", "888")]))
+    assert bot.apis() == []
 
 
 def test_mock_edit_and_recall_and_typing():

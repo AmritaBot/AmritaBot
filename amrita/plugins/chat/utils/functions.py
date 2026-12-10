@@ -35,7 +35,7 @@ async def is_member(event: Envelope | BaseEvent, bot: BaseBot) -> bool:
                     logger.warning(
                         f"获取群成员信息失败: {env.scope.id} {env.actor.user_id}"
                     )
-        return actor.role == "member"
+        return env.is_group and actor.role_known and actor.role == "member"
 
     sender = getattr(event, "sender", None)
     user_role = getattr(sender, "role", None)
@@ -203,7 +203,10 @@ async def synthesize_message(
                     if isinstance(raw_data, Mapping)
                     else item.meta.get("name")
                 )
-                content += f"\\（at: @{name}(QQ:{item.value}))"
+                if name:
+                    content += f"\\（at: @{name}({item.value}))"
+                else:
+                    content += f"\\（at: @{item.value})"
             elif (
                 item.kind == "forward"
                 and config_manager.config.function.synthesize_forward_message

@@ -77,6 +77,21 @@ def _is_to_me(env: Envelope) -> bool:
     """判断入站信封是否 @ 了机器人或被适配器判定为 to_me。"""
     if env.self_id and env.self_id in env.mention_ids:
         return True
+    if env.self_id:
+        for part in env.parts:
+            if part.kind != "text":
+                continue
+            entities = part.meta.get("entities")
+            if not isinstance(entities, list):
+                continue
+            for entity in entities:
+                if not isinstance(entity, dict):
+                    continue
+                if entity.get("type") != "text_mention":
+                    continue
+                user = entity.get("user")
+                if isinstance(user, dict) and str(user.get("id", "")) == env.self_id:
+                    return True
     if env.raw is not None:
         raw_is_tome = getattr(env.raw, "is_tome", None)
         if callable(raw_is_tome):
@@ -256,34 +271,35 @@ async def should_respond_to_message(env: OptionalEnvelopeNBDep, bot: BaseBot) ->
         media_ids: list[str] = []
         image_notices: list[str] = []
         if await is_multimodal_enabled():
-            raw_get_message = getattr(env.raw, "get_message", None)
-            raw_message = raw_get_message() if callable(raw_get_message) else None
-            if raw_message is not None:
-                # 局部导入：handlers 包在导入期会反向依赖本模块，放在函数内避免循环导入
-                from .handlers.chat.message import _build_image_contents
-                from .utils.context_store import PlaceholderContent, TextContent
+            # 局部导入：handlers 包在导入期会反向依赖本模块，放在函数内避免循环导入
+            from .handlers.chat.message import _build_image_contents
+            from .utils.context_store import PlaceholderContent, TextContent
 
-                try:
-                    parts = await _build_image_contents(
+            try:
+                raw_get_message = getattr(env.raw, "get_message", None)
+                raw_message = raw_get_message() if callable(raw_get_message) else None
+                parts = (
+                    await _build_image_contents(
                         cast(Any, bot), cast(Any, raw_message), uni_id
                     )
-                except Exception as e:
-                    #  采集链路自己出错也不能连着文本记录一起丢，降级为纯文本
-                    logger.opt(exception=e).warning(
-                        "上下文图片采集失败，本次只记录文本"
-                    )
-                else:
-                    media_ids = [
-                        item.media_id
-                        for item in parts
-                        if isinstance(item, PlaceholderContent)
-                    ]
-                    #  取图失败时采集器会写回说明文本，丢掉它会让模型以为消息里本来就没图
-                    image_notices = [
-                        item.text
-                        for item in parts
-                        if isinstance(item, TextContent) and item.text
-                    ]
+                    if raw_message is not None
+                    else []
+                )
+            except Exception as e:
+                #  采集链路自己出错也不能连着文本记录一起丢，降级为纯文本
+                logger.opt(exception=e).warning("上下文图片采集失败，本次只记录文本")
+            else:
+                media_ids = [
+                    item.media_id
+                    for item in parts
+                    if isinstance(item, PlaceholderContent)
+                ]
+                #  取图失败时采集器会写回说明文本，丢掉它会让模型以为消息里本来就没图
+                image_notices = [
+                    item.text
+                    for item in parts
+                    if isinstance(item, TextContent) and item.text
+                ]
 
         # 生成消息内容并静默落库（不再写入 LLM 记忆，改由 read_context 工具按需读取），固定 XML 格式
         await append_context_record(

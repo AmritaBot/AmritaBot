@@ -111,7 +111,11 @@ def test_is_card_only_message_and_synthesize_message_with_parts():
             )
         )
     )
-    assert rendered == "hi \\（at: @Bob(QQ:12345))"
+    assert rendered == "hi \\（at: @Bob(12345))"
+    rendered_no_name = asyncio.run(
+        synthesize_message((Part(kind="at", value="12345"),))
+    )
+    assert rendered_no_name == "\\（at: @12345)"
 
 
 def test_build_train_dict_accepts_envelope():
@@ -227,3 +231,114 @@ def test_should_respond_to_message_with_envelope():
             )
 
     asyncio.run(run())
+
+
+def test_is_member_requires_known_group_role():
+    from amrita.plugins.chat.utils.functions import is_member
+
+    bot = cast(Any, SimpleNamespace())
+    unknown_env = _make_env(scope_kind=GROUP)
+    known_member_env = Envelope(
+        kind=MESSAGE,
+        scope=Scope(platform="telegram", kind=GROUP, id="1001"),
+        actor=Actor(
+            platform="telegram",
+            user_id="42",
+            nickname="Alice",
+            role="member",
+            role_known=True,
+        ),
+    )
+    private_member_env = Envelope(
+        kind=MESSAGE,
+        scope=Scope(platform="telegram", kind=PRIVATE, id="42"),
+        actor=Actor(
+            platform="telegram",
+            user_id="42",
+            nickname="Alice",
+            role="member",
+            role_known=True,
+        ),
+    )
+
+    async def run():
+        assert await is_member(unknown_env, bot) is False
+        assert await is_member(known_member_env, bot) is True
+        assert await is_member(private_member_env, bot) is False
+
+    asyncio.run(run())
+
+
+def test_is_to_me_recognizes_telegram_text_mention_and_guards_get_message():
+    from amrita.plugins.chat.check_rule import (
+        FakeEvent,
+        _is_to_me,
+        should_respond_to_message,
+    )
+    from amrita.plugins.chat.config import Config
+
+    mention_env = _make_env(
+        scope_kind=GROUP,
+        self_id="777",
+        parts=(
+            Part(
+                kind="text",
+                value="hi bot",
+                meta={
+                    "entities": [
+                        {
+                            "type": "text_mention",
+                            "offset": 3,
+                            "length": 3,
+                            "user": {"id": 777},
+                        }
+                    ]
+                },
+            ),
+        ),
+    )
+    assert _is_to_me(mention_env) is True
+
+    cfg = Config()
+    cfg.autoreply.enable = False
+    cfg.autoreply.keywords = []
+    cfg.context.enable = True
+    raw_raising = FakeEvent(user_id=42)
+    env_with_raising_raw = Envelope(
+        kind=MESSAGE,
+        scope=Scope(platform="telegram", kind=GROUP, id="1001"),
+        actor=Actor(
+            platform="telegram",
+            user_id="42",
+            nickname="Alice",
+            role="member",
+            role_known=True,
+        ),
+        self_id="777",
+        parts=(Part(kind="text", value="hello"),),
+        raw=cast(Any, raw_raising),
+    )
+    append_mock = AsyncMock()
+
+    async def run():
+        with (
+            patch(
+                "amrita.plugins.chat.check_rule.config_manager",
+                SimpleNamespace(config=cfg),
+            ),
+            patch(
+                "amrita.plugins.chat.check_rule.is_multimodal_enabled",
+                AsyncMock(return_value=True),
+            ),
+            patch(
+                "amrita.plugins.chat.check_rule.append_context_record",
+                append_mock,
+            ),
+        ):
+            res = await should_respond_to_message(
+                env_with_raising_raw, cast(Any, SimpleNamespace())
+            )
+            assert res is False
+
+    asyncio.run(run())
+    append_mock.assert_awaited_once()

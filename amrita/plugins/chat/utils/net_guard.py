@@ -37,6 +37,7 @@ import base64
 import binascii
 import ipaddress
 import os
+import re
 import socket
 import stat as stat_module
 from collections.abc import Sequence
@@ -58,6 +59,7 @@ __all__ = [
     "file_url_to_path",
     "is_public_ip",
     "read_local_bytes",
+    "redact_url",
 ]
 
 #  仅允许这两种协议访问远程资源
@@ -72,6 +74,14 @@ _DNS_TIMEOUT_SECONDS = 5.0
 _CHUNK_SIZE = 64 * 1024
 #  base64 编码长度换算时允许的填充余量
 _BASE64_PADDING_SLACK = 8
+#  Telegram 把 bot token 放在下载地址的 path 里（/file/bot<id>:<token>/...），
+#  日志里的地址必须脱敏，否则一次失败就能让 token 落到日志文件
+_TELEGRAM_BOT_TOKEN = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
+
+
+def redact_url(url: str) -> str:
+    """把地址里的凭据抹掉，只用于日志输出。"""
+    return _TELEGRAM_BOT_TOKEN.sub("bot***", url)
 
 
 class UnsafeUrlError(ValueError):
@@ -308,10 +318,10 @@ async def fetch_remote_bytes(
                 current, fake_ip_ranges=fake_ip_ranges
             )
         except UnsafeUrlError as e:
-            logger.debug(f"已拒绝不符合访问策略的图片地址 {current!r}: {e}")
+            logger.debug(f"已拒绝不符合访问策略的图片地址 {redact_url(current)!r}: {e}")
             return FetchResult(reason=f"地址被安全策略拒绝（{e}）")
         except (OSError, asyncio.TimeoutError) as e:
-            logger.debug(f"图片地址解析失败 {current!r}: {e}")
+            logger.debug(f"图片地址解析失败 {redact_url(current)!r}: {e}")
             return FetchResult(reason="域名解析失败或超时")
 
         #  use_dns_cache=False + 固定解析器：连接时不再查询 DNS
@@ -352,7 +362,7 @@ async def fetch_remote_bytes(
                         logger.debug(f"图片读取失败：{result.reason}")
                     return result
         except Exception as e:
-            logger.opt(exception=True).debug(f"下载图片失败: {current!r}")
+            logger.opt(exception=True).debug(f"下载图片失败: {redact_url(current)!r}")
             return FetchResult(reason=f"网络请求失败（{type(e).__name__}）")
         finally:
             await connector.close()

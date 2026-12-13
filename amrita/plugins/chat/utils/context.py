@@ -5,8 +5,11 @@ build_train_dict(): 构建与 chat 主流程完全一致的 system prompt（含�
 
 from __future__ import annotations
 
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent
+from nonebot.adapters import Event as BaseEvent
 from nonebot_plugin_amrita.memory import MemorySchema
+
+from amrita.platform.dto import Envelope
+from amrita.platform.shim import envelope_from
 
 from ..config import Config, config_manager
 from ..skills import build_skill_usage_prompt
@@ -52,24 +55,43 @@ def _format_desc_legacy() -> str:
     )
 
 
+def _resolve_train_context(
+    target: Envelope | BaseEvent,
+) -> tuple[bool, str, str, str]:
+    """提取 system prompt 所需的 (is_group, self_id, user_id, user_name)。"""
+    env = (
+        target if isinstance(target, Envelope) else envelope_from(target, strict=False)
+    )
+    if env is not None:
+        return (
+            env.is_group,
+            env.self_id,
+            env.actor.user_id,
+            env.actor.nickname or "",
+        )
+    is_group = bool(getattr(target, "group_id", None))
+    self_id = str(getattr(target, "self_id", ""))
+    user_id = str(getattr(target, "user_id", ""))
+    sender = getattr(target, "sender", None)
+    user_name = str(getattr(sender, "nickname", "") or "")
+    return is_group, self_id, user_id, user_name
+
+
 async def build_train_dict(
-    event: MessageEvent, memory: MemorySchema, config: Config
+    event: Envelope | BaseEvent, memory: MemorySchema, config: Config
 ) -> dict[str, str]:
     """构建 system prompt（与 chat 主流程完全一致）
 
     Args:
-        event: 消息事件
+        event: 归一化信封或原始消息事件
         memory: 用户记忆（用于 EXTRA 规则拼接）
         config: 插件配置
 
     Returns:
         {"role": "system", "content": train_content}
     """
-    train = (
-        config_manager.group_train
-        if isinstance(event, GroupMessageEvent)
-        else config_manager.private_train
-    )
+    is_group, self_id, user_id, user_name = _resolve_train_context(event)
+    train = config_manager.group_train if is_group else config_manager.private_train
     format_desc = (
         _format_desc_xml()
         if config.function.message_type == "xml"
@@ -84,9 +106,9 @@ async def build_train_dict(
         + "\n</SCHEMA_EXTENSION>\n"
         + (
             train["content"]
-            .replace("{self_id}", str(event.self_id))
-            .replace("{user_id}", str(event.user_id))
-            .replace("{user_name}", str(event.sender.nickname))
+            .replace("{self_id}", self_id)
+            .replace("{user_id}", user_id)
+            .replace("{user_name}", user_name)
         )
         + (
             f"<EXTRA>\n（此处是EXTRA规则，如果与上文有任何冲突，请忽略此EXTRA规则）\n{memory.extra_prompt}\n</EXTRA>"

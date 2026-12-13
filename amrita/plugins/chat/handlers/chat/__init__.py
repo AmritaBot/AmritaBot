@@ -29,6 +29,7 @@ from nonebot.exception import MatcherException, NoneBotException, ProcessExcepti
 from nonebot.matcher import Matcher
 from nonebot_plugin_amrita.memory import CachedUserDataRepository, MemorySchema
 
+from amrita.platform.shim import envelope_from
 from amrita.plugins.chat.backends import ChatMemoryBackend, NoopAbilityBackend
 from amrita.plugins.chat.config import config_manager
 from amrita.plugins.chat.events import ChatEntryEvent, ChatRequestEvent
@@ -92,16 +93,20 @@ async def entry(event: MessageEvent, matcher: Matcher, bot: Bot):
     debounce_window: float = config.function.chat_debounce_window
     events: list[MessageEvent] = [event]
     if debounce_window > 0:
-        batch = await collect_batch(
-            event,
-            matcher,
-            debounce_window,
-            max_messages=config.function.chat_debounce_max_messages,
-            max_wait=config.function.chat_debounce_max_wait,
-        )
-        if batch is None:
-            return
-        events = batch
+        env = envelope_from(event, bot)
+        if env is not None:
+            batch = await collect_batch(
+                env,
+                matcher,
+                debounce_window,
+                max_messages=config.function.chat_debounce_max_messages,
+                max_wait=config.function.chat_debounce_max_wait,
+            )
+            if batch is None:
+                return
+            events = [
+                item.raw for item in batch if isinstance(item.raw, MessageEvent)
+            ] or [event]
 
     #  阶段 1：加载 memory 与会话管理
     is_group: bool = isinstance(event, GroupMessageEvent)

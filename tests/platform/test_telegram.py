@@ -370,25 +370,26 @@ def test_sender_text_with_reply_and_thread():
     assert segments[1] == ("text", {"text": "收到"})
 
 
-def test_sender_parts_maps_media_and_degrades_mention():
+def test_sender_parts_maps_media_and_rejects_at():
     pytest.importorskip("nonebot.adapters.telegram")
+    from amrita.platform.ports import CapabilityMissing
+
     scope = Scope(platform="telegram", kind=GROUP, id=TELEGRAM_ROOT)
     _, bot, sender = _sender(scope)
 
-    async def run() -> str:
+    async def run() -> tuple[str, ...]:
         return await sender.send_parts(
             [
                 Part(kind="text", value="看图 "),
                 Part(kind="image", value="FILE_ID"),
-                Part(kind="at", value="alice"),
             ]
         )
 
-    assert asyncio.run(run()) == "4321"
+    assert asyncio.run(run()) == ("4321",)
     segments = [(seg.type, seg.data) for seg in bot.last_message]
     assert segments[1] == ("photo", {"file": "FILE_ID"})
-    # Telegram 不能按 id @，只能降级成文本
-    assert segments[2] == ("text", {"text": "@alice "})
+    with pytest.raises(CapabilityMissing):
+        asyncio.run(sender.send_parts([Part(kind="at", value="alice")]))
 
 
 def test_sender_capabilities_and_recall_edit_typing():
@@ -560,7 +561,9 @@ def test_envelope_from_registers_telegram_adapter():
     assert registry.get_adapter("telegram") is not None
     assert identity.uni_id(env.scope).startswith("TelegramPlatform_Group_")
     assert (
-        registry.get_adapter("telegram").sender(cast(Bot, _FakeTgBot()), env.scope).capabilities
+        registry.get_adapter("telegram")
+        .sender(cast(Bot, _FakeTgBot()), env.scope)
+        .capabilities
     )
 
 
@@ -721,12 +724,13 @@ def test_sticker_is_sent_in_its_own_message():
     scope = Scope(platform="telegram", kind=GROUP, id=TELEGRAM_ROOT)
     _, bot, sender = _sender(scope)
 
-    async def run() -> str:
+    async def run() -> tuple[str, ...]:
         return await sender.send_parts(
             [Part(kind="text", value="贴纸来了"), Part(kind="sticker", value="STK")]
         )
 
-    asyncio.run(run())
+    ids = asyncio.run(run())
+    assert len(ids) == 2
     sends = [call for call in bot.calls if call[0] == "send_to"]
     assert len(sends) == 2
     assert [seg.type for seg in bot.messages[0]] == ["text"]
@@ -735,15 +739,15 @@ def test_sticker_is_sent_in_its_own_message():
 
 def test_numeric_mention_is_not_faked():
     pytest.importorskip("nonebot.adapters.telegram")
-    scope = Scope(platform="telegram", kind=GROUP, id=TELEGRAM_ROOT)
-    _, bot, sender = _sender(scope)
+    from amrita.platform.ports import CapabilityMissing
 
-    async def run() -> str:
+    scope = Scope(platform="telegram", kind=GROUP, id=TELEGRAM_ROOT)
+    _, _, sender = _sender(scope)
+
+    async def run() -> tuple[str, ...]:
         return await sender.send_parts(
             [Part(kind="text", value="hi "), Part(kind="at", value="888")]
         )
 
-    asyncio.run(run())
-    segments = [(seg.type, seg.data) for seg in bot.messages[0]]
-    # 没有 username 就发不出真正的提及，宁可丢掉也不发假 @888
-    assert segments == [("text", {"text": "hi "})]
+    with pytest.raises(CapabilityMissing):
+        asyncio.run(run())

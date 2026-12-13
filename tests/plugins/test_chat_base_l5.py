@@ -342,3 +342,65 @@ def test_is_to_me_recognizes_telegram_text_mention_and_guards_get_message():
 
     asyncio.run(run())
     append_mock.assert_awaited_once()
+
+
+class _TgBot:
+    """够用的 Telegram Bot 替身：只提供图片下载要用的 get_file 与 bot_config。"""
+
+    bot_config = SimpleNamespace(
+        token="42:TEST", api_server="https://api.telegram.org/"
+    )
+
+    async def get_file(self, *, file_id: str):
+        assert file_id == "FILE-ID"
+        return SimpleNamespace(file_path="photos/a.jpg")
+
+
+def test_telegram_photo_segment_is_collected():
+    """Telegram 的 photo 段不能被当成「不是图片」而静默丢掉。"""
+    from amrita.plugins.chat.handlers.chat import message as msg_mod
+
+    seg = SimpleNamespace(type="photo", data={"file": "FILE-ID"})
+
+    async def _collect() -> list[str]:
+        return [url async for url in msg_mod._image_candidates(_TgBot(), seg)]
+
+    assert asyncio.run(_collect()) == [
+        "https://api.telegram.org/file/bot42:TEST/photos/a.jpg"
+    ]
+
+
+def test_telegram_photo_failure_is_recorded_as_notice(monkeypatch):
+    """取不到图时也要在上下文里留一句说明，而不是让图片凭空消失。"""
+    from amrita.plugins.chat.handlers.chat import message as msg_mod
+
+    seg = SimpleNamespace(type="photo", data={"file": "FILE-ID"})
+
+    async def _fail(bot: object, item: object) -> msg_mod._ImageFetchResult:
+        assert item is seg
+        return msg_mod._ImageFetchResult(summary="下载失败")
+
+    monkeypatch.setattr(msg_mod, "_fetch_image_bytes", _fail)
+    #  采集过程只读这两个配置项，替身足够（真 ConfigManager 需要完整插件配置初始化）
+    monkeypatch.setattr(
+        msg_mod,
+        "config_manager",
+        SimpleNamespace(
+            config=SimpleNamespace(
+                context=SimpleNamespace(max_images_per_message=4, max_allowed_size=0)
+            )
+        ),
+    )
+    contents = asyncio.run(msg_mod._build_image_contents(_TgBot(), [seg], "uni-1"))
+
+    assert [getattr(item, "text", "") for item in contents] == [
+        "[图片不可用：下载失败]"
+    ]
+
+
+def test_telegram_file_url_is_redacted_in_logs():
+    """下载地址里带着 bot token，进日志前必须打码。"""
+    from amrita.plugins.chat.utils.net_guard import redact_url
+
+    url = "https://api.telegram.org/file/bot42:TEST/photos/a.jpg"
+    assert redact_url(url) == "https://api.telegram.org/file/bot***/photos/a.jpg"

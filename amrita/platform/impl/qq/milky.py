@@ -32,6 +32,7 @@ from ...ports import (
     CAP_THREAD,
     BaseSender,
     CapabilityMissing,
+    MessageIds,
 )
 from .common import QQ, SegmentLike, dedupe_key, normalize_role, segment_to_part
 
@@ -196,13 +197,13 @@ class MilkySender(BaseSender):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> tuple[str, ...]:
+    ) -> MessageIds:
         self._require(CAP_TEXT)
         if thread is not None:
             self._require(CAP_THREAD)
         message = self._build_message(parts, reply_to=reply_to)
         msg_id = await self._send(message)
-        return (msg_id,) if msg_id else ()
+        return MessageIds((msg_id,)) if msg_id else MessageIds()
 
     async def send_forward(
         self,

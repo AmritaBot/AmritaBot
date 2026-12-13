@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Protocol, runtime_checkable
 
 from nonebot.adapters import Bot
 from pydantic import BaseModel
+from typing_extensions import Self
 
 from .dto import Actor, Envelope, Part, Scope
 
@@ -29,6 +30,50 @@ class CapabilityMissing(RuntimeError):
 
     业务层应当先查 ``sender.capabilities``；直接调用是编码错误而非运行期异常。
     """
+
+
+class MessageIds(tuple[str, ...]):
+    """一次富消息发送产生的消息 id 序列。
+
+    1.22.4 起 ``send_parts`` 由「单个 id」收口为「id 元组」，但插件生态里仍有代码
+    把返回值当字符串用。这里保留一条显式的兼容路径：``str()`` / ``int()`` 取第一条，
+    空结果分别为 ``""`` 与 ``ValueError``，与旧契约的行为一致；新代码请用 ``first``
+    或直接遍历。
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, ids: Iterable[str] | str = ()) -> Self:
+        # 传进来一个裸字符串时按「单个 id」处理，避免被拆成字符
+        if isinstance(ids, str):
+            ids = (ids,) if ids else ()
+        return super().__new__(cls, ids)
+
+    @property
+    def first(self) -> str:
+        """第一条消息 id；没有发出任何消息时为空串。"""
+        return self[0] if self else ""
+
+    def __str__(self) -> str:
+        return self.first
+
+    def __int__(self) -> int:
+        return int(self.first)
+
+
+class PartialSendError(RuntimeError):
+    """拆成多条发送时只成功了一部分。
+
+    ``sent_ids`` 是**已经送达**的消息 id：调用方重试前应先据此去重或撤回，
+    否则接收方会看到重复内容。``cause`` 是导致中断的原始异常。
+    """
+
+    def __init__(self, sent_ids: Iterable[str], cause: BaseException) -> None:
+        self.sent_ids = MessageIds(sent_ids)
+        self.cause = cause
+        super().__init__(
+            f"only {len(self.sent_ids)} message(s) were sent before the failure: {cause}"
+        )
 
 
 @runtime_checkable
@@ -55,8 +100,12 @@ class Sender(Protocol):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> tuple[str, ...]:
-        """发送富消息体，返回发送产生的消息 id 元组（不支持的能力显式抛 CapabilityMissing）。"""
+    ) -> MessageIds:
+        """发送富消息体，返回发送产生的消息 id（不支持的能力显式抛 CapabilityMissing）。
+
+        若消息被拆成多条、且中途失败，抛 :class:`PartialSendError`，
+        其 ``sent_ids`` 保留此前已送达的 id，调用方据此避免重发。
+        """
         ...
 
     async def send_forward(

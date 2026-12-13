@@ -47,6 +47,7 @@ from ...ports import (
     CAP_THREAD,
     BaseSender,
     CapabilityMissing,
+    MessageIds,
 )
 from .common import QQ, dedupe_key, normalize_role, segments_to_parts
 
@@ -95,7 +96,7 @@ class OneBotSender(BaseSender):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> tuple[str, ...]:
+    ) -> MessageIds:
         if thread is not None:
             self._require(CAP_THREAD)
         segments: list[MessageSegment] = []
@@ -122,7 +123,7 @@ class OneBotSender(BaseSender):
                         f"{sorted(self.capabilities)}"
                     )
         msg_id = await self._send(Message(segments))
-        return (msg_id,) if msg_id else ()
+        return MessageIds((msg_id,)) if msg_id else MessageIds()
 
     async def send_forward(
         self,

@@ -19,6 +19,8 @@ from ...ports import (
     CAP_TYPING,
     BaseSender,
     CapabilityMissing,
+    MessageIds,
+    PartialSendError,
 )
 from .api import Outgoing, TelegramAPI, chat_id, load_api, thread_id
 
@@ -139,7 +141,7 @@ class TelegramSender(BaseSender):
         *,
         reply_to: str | None = None,
         thread: str | None = None,
-    ) -> tuple[str, ...]:
+    ) -> MessageIds:
         self._require(CAP_TEXT)
         if thread is not None:
             self._require(CAP_THREAD)
@@ -156,7 +158,7 @@ class TelegramSender(BaseSender):
         reply_id = self._resolve_reply_id(parts, reply_to)
         groups = self._group_parts(parts)
         if not groups:
-            return ()  # 只有引用段没有正文，发出去只会被 Telegram 拒
+            return MessageIds()  # 只有引用段没有正文，发出去只会被 Telegram 拒
         sent_ids: list[str] = []
         for index, group in enumerate(groups):
             segments: list[Outgoing] = []
@@ -168,8 +170,16 @@ class TelegramSender(BaseSender):
                     segments.append(segment)
             if not segments:
                 continue
-            sent_ids.extend(await self._send_ids(api.Message(segments), thread=thread))
-        return tuple(sent_ids)
+            try:
+                ids = await self._send_ids(api.Message(segments), thread=thread)
+            except Exception as exc:
+                if not sent_ids:
+                    raise
+                # 前面的分组已经送达，异常不能把它们一起吞掉：
+                # 调用方拿到 sent_ids 才能避免重试时重复发送
+                raise PartialSendError(sent_ids, exc) from exc
+            sent_ids.extend(ids)
+        return MessageIds(sent_ids)
 
     async def recall(self, message_id: str) -> bool:
         if not self.supports(CAP_RECALL):
@@ -299,9 +309,7 @@ class TelegramSender(BaseSender):
         except (TypeError, ValueError):
             return None
 
-    async def _send_ids(
-        self, message: Outgoing, *, thread: str | None
-    ) -> tuple[str, ...]:
+    async def _send_ids(self, message: Outgoing, *, thread: str | None) -> MessageIds:
         resp = await self._bot.send_to(
             chat_id(self.scope),
             message,
@@ -309,17 +317,15 @@ class TelegramSender(BaseSender):
         )
         if isinstance(resp, Sequence) and not isinstance(resp, str | bytes):
             ids = [str(getattr(item, "message_id", "") or "") for item in resp]
-            return tuple(mid for mid in ids if mid)
+            return MessageIds(mid for mid in ids if mid)
         mid = str(getattr(resp, "message_id", "") or "")
-        return (mid,) if mid else ()
+        return MessageIds((mid,)) if mid else MessageIds()
 
     async def _send(self, message: Outgoing, *, thread: str | None) -> str:
         ids = await self._send_ids(message, thread=thread)
         return ids[0] if ids else ""
 
-    async def _send_plain_ids(
-        self, text: str, *, thread: str | None
-    ) -> tuple[str, ...]:
+    async def _send_plain_ids(self, text: str, *, thread: str | None) -> MessageIds:
         ids: list[str] = []
         for chunk in _chunks(text):
             resp = await self._bot.send_message(
@@ -330,7 +336,7 @@ class TelegramSender(BaseSender):
             mid = str(getattr(resp, "message_id", "") or "")
             if mid:
                 ids.append(mid)
-        return tuple(ids)
+        return MessageIds(ids)
 
     async def _send_plain(self, text: str, *, thread: str | None) -> str:
         ids = await self._send_plain_ids(text, thread=thread)

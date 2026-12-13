@@ -265,3 +265,53 @@ def test_mock_edit_and_recall_and_typing():
     assert delete_payload["message_id"] == 7
     (action_payload,) = bot.payloads("send_chat_action")
     assert action_payload["action"] == "typing"
+
+
+class _FailOnSecondSend(SpecAdapter):
+    """第一条消息正常返回，第二条请求失败：模拟真实的部分送达。"""
+
+    async def _call_api(self, bot: object, api: str, **data: Any) -> Any:
+        if api.startswith("send_") and self.apis():
+            self.calls.append((api, dict(data)))
+            raise RuntimeError("telegram unavailable")
+        return await super()._call_api(bot, api, **data)
+
+
+def test_mock_partial_send_keeps_delivered_ids():
+    from amrita.platform.ports import MessageIds, PartialSendError
+
+    adapter = _FailOnSecondSend()
+    bot = TelegramBot(adapter=adapter, self_id="42", config=BotConfig(token="42:TEST"))  # type: ignore[arg-type]
+    scope = Scope(platform="telegram", kind=GROUP, id="-100123")
+    sender = TelegramPort().sender(bot, scope)
+
+    with pytest.raises(PartialSendError) as excinfo:
+        asyncio.run(
+            sender.send_parts([Part("text", "先发这条"), Part("sticker", "STK")])
+        )
+
+    # 只报了已送达的那条，重试方不会把文本再发一遍
+    assert isinstance(excinfo.value.sent_ids, MessageIds)
+    assert excinfo.value.sent_ids == ("1",)
+    assert str(excinfo.value.sent_ids) == "1"
+    assert isinstance(excinfo.value.cause, RuntimeError)
+
+
+def test_mock_first_send_failure_raises_original_error():
+    """一条都没发出去时没有「部分成功」可言，保持原始异常向上冒。"""
+
+    class _FailAlways(SpecAdapter):
+        async def _call_api(self, bot: object, api: str, **data: Any) -> Any:
+            self.calls.append((api, dict(data)))
+            raise RuntimeError("telegram unavailable")
+
+    bot = TelegramBot(
+        adapter=_FailAlways(),  # type: ignore[arg-type]
+        self_id="42",
+        config=BotConfig(token="42:TEST"),
+    )
+    scope = Scope(platform="telegram", kind=GROUP, id="-100123")
+    sender = TelegramPort().sender(bot, scope)
+
+    with pytest.raises(RuntimeError, match="telegram unavailable"):
+        asyncio.run(sender.send_parts([Part("text", "hi")]))

@@ -680,3 +680,23 @@ def test_onebot_meta_event_falls_back_to_self_id():
         assert env.scope.id == "10000"
         assert env.actor.user_id == "10000"
         assert env.message_id == ""
+
+
+def test_send_parts_result_keeps_scalar_compat():
+    """旧插件把 send_parts 的返回值当单个 id 用时仍能跑：str/int 取第一条。"""
+    from amrita.platform.ports import MessageIds
+
+    ids = MessageIds(("321", "322"))
+    assert ids == ("321", "322")
+    assert str(ids) == "321"
+    assert int(ids) == 321
+    assert ids.first == "321"
+
+    empty = MessageIds(())
+    assert str(empty) == ""
+    assert empty.first == ""
+    with pytest.raises(ValueError, match="invalid literal"):
+        int(empty)
+
+    # 裸字符串按「单个 id」处理，不被拆成字符
+    assert MessageIds("888") == ("888",)

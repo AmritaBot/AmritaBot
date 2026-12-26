@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import json
+import secrets
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
@@ -17,6 +20,19 @@ from ..config import CONFIG_DIR, config_manager
 from ..mcp_store import MCPStore, parse_spec, spec_data
 
 MCP_INIT_TIMEOUT = 30
+_revision_key = secrets.token_bytes(32)
+
+
+def revision(spec: MCPServerSpec) -> str:
+    """版本覆盖隐藏凭据；使用进程密钥避免令牌可用于离线猜测凭据。"""
+    payload = json.dumps(spec_data(spec), sort_keys=True).encode()
+    return hmac.digest(_revision_key, payload, "sha256").hex()
+
+
+def _public_url(url: str) -> str:
+    return url.partition("?")[0].partition("#")[0]
+
+
 store = MCPStore(CONFIG_DIR / "mcp")
 operation_lock = asyncio.Lock()
 _errors: dict[str, str] = {}
@@ -77,6 +93,9 @@ def server_info(server_id: str, spec: MCPServerSpec) -> dict[str, Any]:
     )
     for key in ("auth", "headers", "env"):
         public[f"has_{key}"] = bool(getattr(spec, key))
+    if spec.url:
+        public["url"] = _public_url(spec.url)
+        public["has_url_params"] = public["url"] != spec.url
     connected = server_id in _active
     status = (
         "disabled"
@@ -85,6 +104,7 @@ def server_info(server_id: str, spec: MCPServerSpec) -> dict[str, Any]:
     )
     return {
         "id": server_id,
+        "revision": revision(spec),
         "spec": public,
         "tools_count": sum(
             owner.name == spec.name
@@ -99,7 +119,10 @@ def server_info(server_id: str, spec: MCPServerSpec) -> dict[str, Any]:
 
 def edited_spec(data: dict[str, Any], old: MCPServerSpec | None) -> MCPServerSpec:
     """空值清除凭据，缺省则保留；目标变化时不自动转发旧凭据。"""
+    clear_params = data.pop("clear_url_params", False)
     if old is not None:
+        if old.url and not clear_params and data.get("url") == _public_url(old.url):
+            data["url"] = old.url
         changed = (
             any(data.get(k) != getattr(old, k) for k in ("command", "url"))
             or (data.get("args") or []) != old.args
@@ -138,14 +161,49 @@ async def _connect(server_id: str, spec: MCPServerSpec) -> None:
     _active[server_id] = spec
 
 
-async def _disconnect(server_id: str) -> None:
-    if spec := _active.get(server_id):
-        await asyncio.wait_for(
-            ClientManager().unregister_client(spec.identifier, close=True),
-            MCP_INIT_TIMEOUT,
-        )
-        _active.pop(server_id, None)
+def _detach(manager: ClientManager, name: str) -> None:
+    """核心注销中断时先撤销路由；工具重名时只移除实际注册的别名。"""
+    manager.script_to_clients.pop(name, None)
+    manager.clients[:] = [client for client in manager.clients if client.name != name]
+    for tool, owner in list(manager.name_to_clients.items()):
+        if owner.name != name:
+            continue
+        manager.name_to_clients.pop(tool, None)
+        alias = manager.tools_remapping.pop(tool, None)
+        if alias:
+            manager.reversed_remappings.pop(alias, None)
+        manager.tools_manager.remove_tool(alias or tool)
+
+
+async def _disconnect(server_id: str) -> str | None:
+    """无论传输关闭是否成功，都先确保旧工具不可调用。"""
     _errors.pop(server_id, None)
+    spec = _active.pop(server_id, None)
+    if spec is None:
+        return None
+    manager = ClientManager()
+    name = spec.identifier
+    try:
+        await asyncio.wait_for(
+            manager.unregister_client(name, close=True), MCP_INIT_TIMEOUT
+        )
+    except asyncio.CancelledError:
+        _detach(manager, name)
+        raise
+    except Exception as exc:
+        client = manager.get_client_by_name(name)
+        _detach(manager, name)
+        reason = f"注销异常（{type(exc).__name__}），已强制移除工具路由"
+        logger.warning(f"MCP 服务 {name} {reason}")
+        if client is not None:
+            try:
+                await asyncio.wait_for(client.aclose(), MCP_INIT_TIMEOUT)
+            except Exception as close_error:
+                logger.warning(
+                    f"MCP 服务 {name} 关闭失败（{type(close_error).__name__}）"
+                )
+        return reason
+    return None
 
 
 async def save_server(spec: MCPServerSpec, server_id: str | None = None) -> str:
@@ -163,8 +221,10 @@ async def save_server(spec: MCPServerSpec, server_id: str | None = None) -> str:
         if config_manager.ins_config.mcp.enabled:
             await _connect(key, spec)
         store.save(spec, key)
-    except BaseException:
-        await _disconnect(key)
+    except BaseException as exc:
+        cleanup_error = await _disconnect(key)
+        if cleanup_error:
+            logger.error(f"MCP 保存失败（{type(exc).__name__}），回滚时{cleanup_error}")
         if previous is not None:
             await _connect(key, previous)
         elif error:
@@ -193,11 +253,9 @@ async def reload_mcp_servers(*, reset_remapping: bool = False) -> MCPLoadReport:
     specs = store.list_specs()
     _errors.clear()
     for key, old in list(_active.items()):
-        try:
-            await _disconnect(key)
-        except Exception:  # noqa: PERF203 - 单个连接关闭失败不应中止整批重载
-            _errors[key] = "断开旧连接失败"
-            report.failed.append((old.identifier, _errors[key]))
+        if reason := await _disconnect(key):
+            _errors[key] = reason
+            report.failed.append((old.identifier, reason))
     if reset_remapping and not _active:
         manager = ClientManager()
         manager.tools_remapping.clear()

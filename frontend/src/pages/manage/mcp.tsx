@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type { McpServer, McpServerInput, McpServersData } from "@/lib/types";
 import {
   Button,
@@ -125,6 +125,7 @@ function parseSpec(
     cwd: text("cwd") || null,
     args: form.get("args") ? String(form.get("args")).split("\n") : [],
     url: text("url") || null,
+    clear_url_params: form.has("clear_url_params"),
     connection_ttl: Number(text("ttl")),
     timeout: text("timeout") ? Number(text("timeout")) : null,
     verify: text("verify") ? text("verify") === "true" : null,
@@ -132,7 +133,7 @@ function parseSpec(
   if (!spec.name || !(spec.command || spec.url))
     throw Error("请填写名称与连接目标");
   if (spec.timeout != null && spec.timeout <= 0) throw Error("超时必须大于 0");
-  if (spec.url) {
+  if (spec.url && !/^(?:\$\{\w+\}|\{\{\w+\}\})$/.test(spec.url)) {
     const url = URL.canParse(spec.url) ? new URL(spec.url) : null;
     if (
       !url ||
@@ -144,7 +145,8 @@ function parseSpec(
   }
   const changed =
     old &&
-    ((old.command || null) !== spec.command ||
+    (spec.clear_url_params ||
+      (old.command || null) !== spec.command ||
       (old.url || null) !== spec.url ||
       (old.cwd || null) !== spec.cwd ||
       JSON.stringify(old.args ?? []) !== JSON.stringify(spec.args));
@@ -212,12 +214,16 @@ function Editor({
     try {
       await api.post(
         server ? base + "/" + encodeURIComponent(server.id) : base,
-        { spec },
+        { spec, revision: server?.revision },
       );
       close();
       toast.success("服务器配置已保存");
-    } catch {
-      setError("保存失败，请检查名称是否重复、连接参数和凭据是否有效。");
+    } catch (e) {
+      setError(
+        e instanceof ApiError && e.code === 409
+          ? e.message
+          : "保存失败，请检查名称是否重复、连接参数和凭据是否有效。",
+      );
       setSaving(false);
     } finally {
       await refresh();
@@ -318,12 +324,22 @@ function Editor({
                 <Input
                   disabled={local}
                   required
-                  type="url"
+                  type="text"
                   name="url"
                   defaultValue={old?.url ?? ""}
                   placeholder="https://example.com/mcp"
                 />
               </label>
+              {old?.has_url_params && (
+                <label className="block text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    disabled={local}
+                    name="clear_url_params"
+                  />{" "}
+                  清除原地址的隐藏参数（地址不变时默认保留）
+                </label>
+              )}
               <label className="block">
                 TLS 证书校验
                 <select

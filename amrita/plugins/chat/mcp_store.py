@@ -13,7 +13,10 @@ from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from amrita_core.tools.mcp_spec import MCPServerSpec
+from nonebot_plugin_uniconf.manager import replace_env_vars
 from pydantic import SecretStr
+
+_ENV_REF = re.compile(r"(?:\$\{\w+\}|\{\{\w+\}\})")
 
 
 def parse_spec(data: dict[str, Any]) -> MCPServerSpec:
@@ -46,7 +49,7 @@ def parse_spec(data: dict[str, Any]) -> MCPServerSpec:
     if spec.url is not None:
         try:
             target = urlsplit(spec.url)
-            if (
+            if not _ENV_REF.fullmatch(spec.url) and (
                 target.scheme not in ("http", "https")
                 or not target.hostname
                 or target.username is not None
@@ -92,6 +95,14 @@ def legacy_spec(script: str) -> MCPServerSpec:
     script = script.strip()
     tag = uuid5(NAMESPACE_URL, script).hex[:10]
     try:
+        if _ENV_REF.fullmatch(script):
+            resolved = replace_env_vars(script).strip()
+            if not resolved:
+                raise ValueError
+            if urlsplit(resolved).scheme in ("http", "https"):
+                return parse_spec({"name": f"remote-{tag}", "url": script})
+            if "://" in resolved or resolved.endswith((".py", ".js")):
+                raise ValueError
         if script.startswith("stdio://"):
             argv = json.loads(script.removeprefix("stdio://"))
             if not isinstance(argv, list) or not argv:

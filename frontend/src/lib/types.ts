@@ -296,6 +296,7 @@ export interface McpServerSpec {
 }
 
 export interface McpServerInput extends McpServerSpec {
+  clear_url_params?: boolean;
   /** 省略保留原值，null 显式清空 */
   auth?: string | [string, string] | null;
   env?: Record<string, string> | null;
@@ -304,7 +305,9 @@ export interface McpServerInput extends McpServerSpec {
 
 export interface McpServer {
   id: string;
+  revision: string;
   spec: McpServerSpec & {
+    has_url_params?: boolean;
     has_auth: boolean;
     has_env: boolean;
     has_headers: boolean;

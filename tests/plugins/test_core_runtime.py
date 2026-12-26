@@ -148,6 +148,108 @@ def test_mcp_edit_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert not mcp.store.list_specs()
 
 
+@pytest.mark.parametrize("ref", ["${MCP_ENDPOINT}", "{{MCP_ENDPOINT}}"])
+def test_mcp_env_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
+    from amrita.plugins.chat.mcp_store import MCPStore
+    from amrita.plugins.chat.utils import mcp_boot as mcp
+
+    store = MCPStore(tmp_path)
+    monkeypatch.setenv("MCP_ENDPOINT", "https://example.org/mcp?token=secret")
+    store.migrate([ref])
+    [(key, spec)] = store.list_specs().items()
+    assert spec.url == ref
+    assert not spec.command
+    assert "secret" not in (tmp_path / f"{key}.json").read_text(encoding="utf-8")
+    manager = Mock(register=AsyncMock())
+    manager.tools_manager.get_tools.return_value = {}
+    monkeypatch.setattr(mcp, "ClientManager", lambda: manager)
+    monkeypatch.setattr(mcp, "_active", {})
+    monkeypatch.setenv("MCP_ENDPOINT", "https://example.org/rotated")
+    asyncio.run(mcp._connect(key, spec))
+    assert manager.register.await_args.args[0].url == "https://example.org/rotated"
+
+
+def test_mcp_revision_and_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amrita.plugins.chat.config import Config
+    from amrita.plugins.chat.mcp_store import MCPStore, parse_spec
+    from amrita.plugins.chat.utils import mcp_boot as mcp
+    from amrita.plugins.chat.webui.page import save_mcp_server
+
+    store = MCPStore(tmp_path)
+    monkeypatch.setattr(mcp, "store", store)
+    monkeypatch.setattr(mcp, "config_manager", Mock(ins_config=Config()))
+    spec = parse_spec(
+        {"name": "demo", "url": "https://example.org/mcp?key=secret#hidden"}
+    )
+    key = store.save(spec)
+    info = mcp.server_info(key, spec)
+    assert info["spec"]["url"] == "https://example.org/mcp"
+    assert "secret" not in str(info)
+    data = {"name": "demo", "url": info["spec"]["url"], "timeout": 3}
+    assert mcp.edited_spec({**data, "clear_url_params": True}, spec).url == data["url"]
+    body = {"revision": info["revision"], "spec": data}
+    request = Mock(json=AsyncMock(return_value=body))
+    assert asyncio.run(save_mcp_server(request, key)).status_code == 200
+    data["timeout"] = 10
+    assert asyncio.run(save_mcp_server(request, key)).status_code == 409
+    del body["revision"]
+    assert asyncio.run(save_mcp_server(request, key)).status_code == 409
+    saved = store.list_specs()[key]
+    assert saved.url == spec.url
+    assert saved.timeout == 3
+
+
+@pytest.mark.parametrize("disable", [True, False])
+def test_failed_unregister(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disable: bool
+) -> None:
+    from amrita_core import MCPClient, MCPServerSpec, MultiClientManager
+
+    from amrita.plugins.chat.config import Config
+    from amrita.plugins.chat.mcp_store import MCPStore
+    from amrita.plugins.chat.utils import mcp_boot as mcp
+
+    config = Config()
+    config.mcp.enabled = not disable
+    manager = MultiClientManager()
+    store = MCPStore(tmp_path)
+    old = MCPServerSpec(name="demo", command="old")
+    key = store.save(old)
+    monkeypatch.setattr(mcp, "ClientManager", lambda: manager)
+    monkeypatch.setattr(mcp, "config_manager", Mock(ins_config=config))
+    monkeypatch.setattr(mcp, "store", store)
+    monkeypatch.setattr(mcp, "_active", {})
+    monkeypatch.setattr(mcp, "_errors", {})
+
+    async def register(spec: MCPServerSpec) -> None:
+        client = MCPClient(spec)
+        manager.clients.append(client)
+        manager.script_to_clients[client.name] = client
+        manager.name_to_clients[spec.command or ""] = client
+
+    monkeypatch.setattr(manager, "register", register)
+    monkeypatch.setattr(
+        manager, "unregister_client", AsyncMock(side_effect=RuntimeError("断开失败"))
+    )
+    asyncio.run(mcp._connect(key, old))
+    if disable:
+        assert not asyncio.run(mcp.reload_mcp_servers()).ok
+        assert not manager.clients
+        assert not manager.script_to_clients
+        assert not manager.name_to_clients
+        assert not mcp._active
+    else:
+        monkeypatch.setattr(store, "save", Mock(side_effect=OSError("写入失败")))
+        with pytest.raises(OSError, match="写入失败"):
+            asyncio.run(mcp.save_server(MCPServerSpec(name="demo", command="new"), key))
+        assert mcp._active == store.list_specs() == {key: old}
+        assert list(manager.name_to_clients) == ["old"]
+        assert len(manager.clients) == 1
+        assert manager.clients[0].server_script == old
+
+
 def test_interactive_followups(monkeypatch: pytest.MonkeyPatch) -> None:
     from amrita.plugins.chat.handlers.chat import lock
 

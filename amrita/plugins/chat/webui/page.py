@@ -575,6 +575,8 @@ async def save_mcp_server(
             old = mcp.store.list_specs().get(server_id) if server_id else None
             if server_id and old is None:
                 return fail(404, "MCP 服务不存在")
+            if old is not None and body.get("revision") != mcp.revision(old):
+                return fail(409, "服务配置已更改，请关闭编辑框后重新打开再保存")
             spec = mcp.edited_spec(body["spec"], old)
             key = await mcp.save_server(spec, server_id)
         return ok("MCP 服务已保存", data={"id": key})

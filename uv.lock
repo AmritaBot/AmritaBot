@@ -1998,7 +1998,7 @@ wheels = [
 
 [[package]]
 name = "nonebot-plugin-uniconf"
-version = "0.1.3"
+version = "0.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -2008,9 +2008,9 @@ dependencies = [
     { name = "tomli-w" },
     { name = "watchfiles" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/0e/ac8f5ad9ee2105d057652c19dbd7bb5760c3f5254807a17bbbd7c100dc77/nonebot_plugin_uniconf-0.1.3.tar.gz", hash = "sha256:1191ff688316508c35ad8452f8930db3927d81a5faa294bcd4d4089ecbceaa91", size = 25597, upload-time = "2026-01-30T03:48:06.63Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/80/40/9e71b2b2b7e69e7873e3030c4b62fcd13783c9bfd900e352837ae3a3bea6/nonebot_plugin_uniconf-0.1.4.tar.gz", hash = "sha256:448a69eb121e2c87505faf535497f524ee755ed55604ccd04347ae12be06c2be", size = 31616, upload-time = "2026-12-16T12:00:30.799Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/a7/5c99b18fe2b425a1f7f44f51936eb9577206f92cc97a90abc4273176255a/nonebot_plugin_uniconf-0.1.3-py3-none-any.whl", hash = "sha256:4527f06b7d0b588c00add48d26348072978c397820ecb41ca82dd00be3b45406", size = 23200, upload-time = "2026-01-30T03:48:08.13Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/a5/7f31f8f3cf32ae36af7fecba57bdc501ffcf6e762ae8879498e1d3897ab2/nonebot_plugin_uniconf-0.1.4-py3-none-any.whl", hash = "sha256:314aa9fd4e2a70f4b4d627cb0a708f1bdc8b10978af315d1d820751525abc1dc", size = 25688, upload-time = "2026-12-16T12:00:29.594Z" },
 ]
 
 [[package]]

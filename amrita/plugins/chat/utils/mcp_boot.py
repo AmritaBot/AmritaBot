@@ -1,99 +1,42 @@
-"""MCP 服务的加载与重连：逐个隔离，单个服务失败不牵连其余服务与整体启动。"""
+"""MCP 配置与连接的同步入口。命令和 WebUI 共用操作锁，凭据只在建连时展开。"""
 
 from __future__ import annotations
 
 import asyncio
+import hmac
+import json
+import secrets
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any
+from uuid import uuid4
 
+from amrita_core import MCPServerSpec
 from amrita_core.tools.mcp import ClientManager
 from exceptiongroup import BaseExceptionGroup
 from nonebot import logger
+from nonebot_plugin_uniconf.manager import replace_env_vars
 
-from ..config import config_manager
+from ..config import CONFIG_DIR, config_manager
+from ..mcp_store import MCPStore, parse_spec, spec_data
 
-#  单个 MCP 服务的初始化上限（秒）：stdio 服务拉起进程、远端服务建连都在此预算内
 MCP_INIT_TIMEOUT = 30
-
-#  增删改查共用一把锁：并发操作会在「连上新的」与「写盘」之间互相打乱
-_operation_lock = asyncio.Lock()
+_revision_key = secrets.token_bytes(32)
 
 
-def operation_lock() -> asyncio.Lock:
-    """返回 MCP 增删改重载的进程内互斥锁。"""
-    return _operation_lock
+def revision(spec: MCPServerSpec) -> str:
+    """版本覆盖隐藏凭据；使用进程密钥避免令牌可用于离线猜测凭据。"""
+    payload = json.dumps(spec_data(spec), sort_keys=True).encode()
+    return hmac.digest(_revision_key, payload, "sha256").hex()
 
 
-def configured_scripts() -> list[str]:
-    """返回配置里生效的 MCP 服务脚本列表，未开启 MCP 时为空。"""
-    function_config = config_manager.ins_config.core.function_config
-    if not function_config.agent_mcp_client_enable:
-        return []
-    return list(function_config.agent_mcp_server_scripts)
+def _public_url(url: str) -> str:
+    return url.partition("?")[0].partition("#")[0]
 
 
-@dataclass
-class MCPServerState:
-    """一个 MCP 服务的运行时状态。
-
-    ``id`` 是进程内稳定的标识：同一脚本重载后沿用同一个 id，删除再添加才会换。
-    配置里可能没有这条记录（例如添加时保存失败），但状态一定有，删除与展示都
-    以它为准，不再回配置里找一个可能不存在的项。
-    """
-
-    id: str
-    script: str
-    status: Literal["connected", "error"]
-    tools: tuple[str, ...] = ()
-    error: str | None = None
-
-
-#  运行时状态表：id -> 状态；script -> id 便于重复加载时复用同一标识
-_states: dict[str, MCPServerState] = {}
-_script_ids: dict[str, str] = {}
-_next_state_id = 1
-
-
-def list_states() -> list[MCPServerState]:
-    """按加载顺序返回全部 MCP 服务状态。"""
-    return list(_states.values())
-
-
-def find_state(ref: str) -> MCPServerState | None:
-    """按 id 或脚本地址查找状态。"""
-    if ref in _states:
-        return _states[ref]
-    state_id = _script_ids.get(ref)
-    return _states.get(state_id) if state_id else None
-
-
-def remove_state(ref: str) -> MCPServerState | None:
-    """从状态表移除一条记录。"""
-    state = find_state(ref)
-    if state is None:
-        return None
-    _states.pop(state.id, None)
-    _script_ids.pop(state.script, None)
-    return state
-
-
-def _record(script: str, tools: tuple[str, ...], error: str | None) -> MCPServerState:
-    """写入或更新一个服务的状态，脚本未变时沿用原 id。"""
-    global _next_state_id
-    state_id = _script_ids.get(script)
-    if state_id is None:
-        state_id = f"mcp{_next_state_id}"
-        _next_state_id += 1
-        _script_ids[script] = state_id
-    state = MCPServerState(
-        id=state_id,
-        script=script,
-        status="error" if error else "connected",
-        tools=tools,
-        error=error,
-    )
-    _states[state_id] = state
-    return state
+store = MCPStore(CONFIG_DIR / "mcp")
+operation_lock = asyncio.Lock()
+_errors: dict[str, str] = {}
+_active: dict[str, MCPServerSpec] = {}
 
 
 @dataclass
@@ -115,14 +58,6 @@ class MCPLoadReport:
         return text
 
 
-def _describe(exc: BaseException) -> str:
-    """把异常压成一句可读原因，异常组展开成子项。"""
-    if isinstance(exc, BaseExceptionGroup):
-        return "；".join(_describe(item) for item in exc.exceptions)
-    detail = str(exc).strip()
-    return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-
-
 def _discard_partial(manager: ClientManager, before: set[str]) -> None:
     """撤掉本次失败尝试留在工具池里、没有路由映射的幽灵工具。
 
@@ -140,131 +75,205 @@ def _discard_partial(manager: ClientManager, before: set[str]) -> None:
         logger.opt(exception=e).warning("清理 MCP 半成品工具失败")
 
 
-def _owned_tools(manager: ClientManager, script: str) -> tuple[str, ...]:
-    """收集当前映射到某个脚本名下的工具名。"""
-    return tuple(
-        name
-        for name, owner in manager.name_to_clients.items()
-        if str(owner.server_script) == script
+def server_info(server_id: str, spec: MCPServerSpec) -> dict[str, Any]:
+    """只公开可编辑的非凭据字段，避免通过列表读取认证信息。"""
+    public = spec.model_dump(
+        include={
+            "name",
+            "transport",
+            "url",
+            "command",
+            "args",
+            "cwd",
+            "timeout",
+            "connection_ttl",
+            "verify",
+        },
+        exclude_none=True,
     )
+    for key in ("auth", "headers", "env"):
+        public[f"has_{key}"] = bool(getattr(spec, key))
+    if spec.url:
+        public["url"] = _public_url(spec.url)
+        public["has_url_params"] = public["url"] != spec.url
+    connected = server_id in _active
+    status = (
+        "disabled"
+        if not config_manager.ins_config.mcp.enabled
+        else ("connected" if connected else "disconnected")
+    )
+    return {
+        "id": server_id,
+        "revision": revision(spec),
+        "spec": public,
+        "tools_count": sum(
+            owner.name == spec.name
+            for owner in ClientManager().name_to_clients.values()
+        )
+        if connected
+        else 0,
+        "status": status,
+        "error": _errors.get(server_id),
+    }
 
 
-async def load_mcp_servers(
-    scripts: list[str],
-    *,
-    manager: ClientManager | None = None,
-    timeout: float = MCP_INIT_TIMEOUT,
-) -> MCPLoadReport:
-    """逐个加载 MCP 服务，单个服务的失败或超时不影响其余服务。
+def edited_spec(data: dict[str, Any], old: MCPServerSpec | None) -> MCPServerSpec:
+    """空值清除凭据，缺省则保留；目标变化时不自动转发旧凭据。"""
+    clear_params = data.pop("clear_url_params", False)
+    if old is not None:
+        if old.url and not clear_params and data.get("url") == _public_url(old.url):
+            data["url"] = old.url
+        changed = (
+            any(data.get(k) != getattr(old, k) for k in ("command", "url"))
+            or (data.get("args") or []) != old.args
+            or data.get("cwd") != old.cwd
+        )
+        for key in ("auth", "headers", "env"):
+            value = getattr(old, key)
+            if value and key not in data:
+                if changed:
+                    raise ValueError("目标变更，请重新填写或清空凭据")
+                data[key] = spec_data(old)[key]
+    return parse_spec(data)
 
-    Args:
-        scripts: 服务脚本列表，可以是本地路径、命令或 URL；调用方负责去重。
-        manager: 复用的 ``ClientManager``，省略时取全局单例。
-        timeout: 单个服务的初始化上限（秒），超时按失败处理并清理半成品工具。
 
-    Returns:
-        ``MCPLoadReport``：成功与失败的脚本及原因；同时写入运行时状态表，
-        失败的服务以 ``error`` 状态留存，供列表与后续重载使用。
-    """
+async def _connect(server_id: str, spec: MCPServerSpec) -> None:
+    manager = ClientManager()
+    before = set(manager.tools_manager.get_tools())
+    try:
+        raw = spec_data(spec)
+        resolved = parse_spec({**replace_env_vars(raw), "name": spec.name})
+        await asyncio.wait_for(manager.register(resolved), MCP_INIT_TIMEOUT)
+    except asyncio.CancelledError:
+        _discard_partial(manager, before)
+        raise
+    except (Exception, BaseExceptionGroup) as exc:
+        _discard_partial(manager, before)
+        reason = (
+            "初始化超时"
+            if isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+            else f"连接失败（{type(exc).__name__}）"
+        )
+        _errors[server_id] = reason
+        logger.warning(f"MCP 服务 {spec.identifier} {reason}")
+        raise ValueError(reason) from None
+    _errors.pop(server_id, None)
+    _active[server_id] = spec
+
+
+def _detach(manager: ClientManager, name: str) -> None:
+    """核心注销中断时先撤销路由；工具重名时只移除实际注册的别名。"""
+    manager.script_to_clients.pop(name, None)
+    manager.clients[:] = [client for client in manager.clients if client.name != name]
+    for tool, owner in list(manager.name_to_clients.items()):
+        if owner.name != name:
+            continue
+        manager.name_to_clients.pop(tool, None)
+        alias = manager.tools_remapping.pop(tool, None)
+        if alias:
+            manager.reversed_remappings.pop(alias, None)
+        manager.tools_manager.remove_tool(alias or tool)
+
+
+async def _disconnect(server_id: str) -> str | None:
+    """无论传输关闭是否成功，都先确保旧工具不可调用。"""
+    _errors.pop(server_id, None)
+    spec = _active.pop(server_id, None)
+    if spec is None:
+        return None
+    manager = ClientManager()
+    name = spec.identifier
+    try:
+        await asyncio.wait_for(
+            manager.unregister_client(name, close=True), MCP_INIT_TIMEOUT
+        )
+    except asyncio.CancelledError:
+        _detach(manager, name)
+        raise
+    except Exception as exc:
+        client = manager.get_client_by_name(name)
+        _detach(manager, name)
+        reason = f"注销异常（{type(exc).__name__}），已强制移除工具路由"
+        logger.warning(f"MCP 服务 {name} {reason}")
+        if client is not None:
+            try:
+                await asyncio.wait_for(client.aclose(), MCP_INIT_TIMEOUT)
+            except Exception as close_error:
+                logger.warning(
+                    f"MCP 服务 {name} 关闭失败（{type(close_error).__name__}）"
+                )
+        return reason
+    return None
+
+
+async def save_server(spec: MCPServerSpec, server_id: str | None = None) -> str:
+    """调用方持锁；更改同名服务需先释放旧路由，失败时恢复原连接。"""
+    specs = store.list_specs()
+    if server_id is not None and server_id not in specs:
+        raise KeyError(server_id)
+    if any(s.name == spec.name and key != server_id for key, s in specs.items()):
+        raise ValueError("MCP 服务名称重复")
+    key = server_id or uuid4().hex
+    previous = _active.get(key)
+    error = _errors.get(key)
+    await _disconnect(key)
+    try:
+        if config_manager.ins_config.mcp.enabled:
+            await _connect(key, spec)
+        store.save(spec, key)
+    except BaseException as exc:
+        cleanup_error = await _disconnect(key)
+        if cleanup_error:
+            logger.error(f"MCP 保存失败（{type(exc).__name__}），回滚时{cleanup_error}")
+        if previous is not None:
+            await _connect(key, previous)
+        elif error:
+            _errors[key] = error
+        raise
+    return key
+
+
+async def delete_server(server_id: str) -> None:
+    """调用方持锁；删除文件失败时恢复原连接。"""
+    if server_id not in store.list_specs():
+        raise KeyError(server_id)
+    previous = _active.get(server_id)
+    await _disconnect(server_id)
+    try:
+        store.delete(server_id)
+    except OSError:
+        if previous:
+            await _connect(server_id, previous)
+        raise
+
+
+async def reload_mcp_servers(*, reset_remapping: bool = False) -> MCPLoadReport:
+    """调用方持锁；按文件重新加载，单个失败不影响其余服务。"""
     report = MCPLoadReport()
-    if not scripts:
-        return report
-
-    manager = manager or ClientManager()
-    for script in scripts:
-        before = set(manager.tools_manager.get_tools())
-        try:
-            #  用 wait_for 而非 asyncio.timeout：后者是 3.11 才有的，本包仍支持 3.10
-            await asyncio.wait_for(
-                manager.initialize_this(script, fail_then_raise=True), timeout
-            )
-        except (TimeoutError, asyncio.TimeoutError):
-            _discard_partial(manager, before)
-            reason = f"初始化超时（{timeout:g} 秒）"
-            logger.warning(f"MCP Server@{script} {reason}，已跳过")
-            _record(script, (), reason)
-            report.failed.append((script, reason))
-        except asyncio.CancelledError:
-            #  取消属于正常收尾信号，清理后原样上抛
-            _discard_partial(manager, before)
-            raise
-        except (Exception, BaseExceptionGroup) as e:
-            _discard_partial(manager, before)
-            reason = _describe(e)
-            logger.error(f"MCP Server@{script} 加载失败：{reason}")
-            _record(script, (), reason)
-            report.failed.append((script, reason))
-        else:
-            _record(script, _owned_tools(manager, script), None)
-            report.loaded.append(script)
-
-    if report.failed:
-        logger.warning(f"MCP 服务加载完成，部分失败：{report.summary()}")
-    else:
-        logger.info(f"MCP 服务加载完成：{report.summary()}")
-    return report
-
-
-async def reload_mcp_servers(
-    scripts: list[str],
-    *,
-    manager: ClientManager | None = None,
-    timeout: float = MCP_INIT_TIMEOUT,
-    reset_remapping: bool = False,
-) -> MCPLoadReport:
-    """断开现有连接后按脚本列表重连，失败的服务保留状态并带原因。
-
-    Args:
-        scripts: 重载后应当活着的服务列表，不在其中的客户端会被断开。
-        manager: 复用的 ``ClientManager``，省略时取全局单例。
-        timeout: 单个服务的断开与初始化上限（秒）。
-        reset_remapping: 是否丢弃工具名重映射表，深度重载时使用。
-
-    Returns:
-        ``MCPLoadReport``：逐个重连的结果。
-    """
-    manager = manager or ClientManager()
-    if reset_remapping:
+    specs = store.list_specs()
+    _errors.clear()
+    for key, old in list(_active.items()):
+        if reason := await _disconnect(key):
+            _errors[key] = reason
+            report.failed.append((old.identifier, reason))
+    if reset_remapping and not _active:
+        manager = ClientManager()
         manager.tools_remapping.clear()
         manager.reversed_remappings.clear()
-
-    teardown_failed: dict[str, str] = {}
-    for cl in list(manager.clients):
-        script = str(cl.server_script)
-        try:
-            await manager.unregister_client(cl.server_script)
-            await asyncio.wait_for(cl.close_no_wait(), timeout)
-        except Exception as e:
-            #  一个服务拆不干净也不能拦住其余服务的重连
-            teardown_failed[script] = _describe(e)
-            logger.opt(exception=e).warning(
-                f"MCP Server@{script} 断开失败，继续重连其余服务"
-            )
-
-    targets = list(dict.fromkeys(scripts))
-    for state in list_states():
-        if state.script not in targets:
-            remove_state(state.id)
-    report = await load_mcp_servers(targets, manager=manager, timeout=timeout)
-    for script, reason in teardown_failed.items():
-        if script in report.loaded:
-            #  旧连接没拆干净：新连接虽然起来了，但可能同时存在两个，不能报成功
-            report.loaded.remove(script)
-            report.failed.append((script, f"旧连接断开失败：{reason}"))
+    if config_manager.ins_config.mcp.enabled:
+        names = {s.name for s in _active.values()}
+        for key, spec in specs.items():
+            if key in _active:
+                continue
+            if spec.name in names:
+                _errors[key] = "服务名称重复"
+                report.failed.append((spec.identifier, _errors[key]))
+                continue
+            try:
+                await _connect(key, spec)
+            except ValueError:
+                report.failed.append((spec.identifier, _errors[key]))
+            else:
+                names.add(spec.name)
+                report.loaded.append(spec.identifier)
     return report
-
-
-def restore_state_id(script: str, state_id: str) -> None:
-    """把某个脚本重新绑定回指定 id，供回滚场景避免标识漂移。"""
-    state = find_state(script)
-    if state is None or state.id == state_id:
-        return
-    _states.pop(state.id, None)
-    _states[state_id] = MCPServerState(
-        id=state_id,
-        script=script,
-        status=state.status,
-        tools=state.tools,
-        error=state.error,
-    )
-    _script_ids[script] = state_id

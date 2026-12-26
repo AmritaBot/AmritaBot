@@ -66,7 +66,7 @@ def _live_usage(chat: CoreChatObject) -> UniResponseUsage[int] | None:
     优先取账本最新一条：provider 一上报就入账，比 ``memory.usage`` 更早可见。
     账本为空（本轮尚未发起请求）时回落到 ``memory.usage``，即上一轮的规模。
     """
-    proxy = chat._di_resp.usage
+    proxy = chat.usage
     if proxy is not None and proxy.records:
         last = proxy.records[-1]
         return UniResponseUsage(

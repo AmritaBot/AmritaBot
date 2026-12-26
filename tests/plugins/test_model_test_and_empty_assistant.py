@@ -235,7 +235,7 @@ def test_empty_assistant_message_not_committed_and_warns_user():
 
     # 2. 验证 ChatStreamSender.send_final 遇空响应输出 "❌ 模型提供商返回空文本"
     matcher = _FakeMatcher()
-    fake_chat = SimpleNamespace(_di_resp=SimpleNamespace(response=None, usage=None))
+    fake_chat = SimpleNamespace(response=None, usage=None)
     fake_event = SimpleNamespace(message_id=1, self_id=10000)
     fake_cfg = SimpleNamespace(
         meta=SimpleNamespace(reasoning_summary=False),

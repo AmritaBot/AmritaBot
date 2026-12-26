@@ -158,7 +158,7 @@ class ChatStreamSender:
         if not text:
             return
         if self._config.meta.reasoning_summary:
-            usage = getattr(getattr(self._chat, "_di_resp", None), "usage", None)
+            usage = self._chat.usage
             meta = self._config.meta
             limits = SummaryLimits(
                 max_chars=meta.reasoning_summary_max_chars,
@@ -302,7 +302,7 @@ class ChatStreamSender:
         """cookie 泄露：通知管理员并熔断（不再发送最终响应）"""
         chat = self._chat
         response_content = ""
-        if (resp := chat._di_resp.response) is not None:
+        if (resp := chat.response) is not None:
             response_content = resp.content or ""
         await send_to_admin(
             f"安全警告：用户请求导致了可能的Prompt泄露。已在response检测到cookie泄露，请检查！\n用户请求：\n{chat.user_input!s}\n模型模型输出：\n{response_content!s}"

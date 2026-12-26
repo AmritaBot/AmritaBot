@@ -224,7 +224,7 @@ class FunctionConfig(BaseModel):
         + "single: 忽略这条消息；\n"
         + "queue: 等待上一条消息处理完再处理；\n"
         + "single_with_report: 忽略这条消息并提示用户正在等待。；\n"
-        + "interactive: 将消息通过反向流推送给正在运行的ChatObject（Step边界消费）",
+        + "interactive: 将消息按顺序追加到当前会话的交互收件箱（Step边界消费）",
     )
     chat_debounce_window: float = Field(
         default=0.0,
@@ -548,8 +548,15 @@ class LLM_Config(BaseModel):
     )
 
 
+class MCPConfig(BaseModel):
+    enabled: bool = Field(default=False, description="是否启用 MCP 客户端")
+    server_scripts: list[str] | None = Field(
+        default=None, description="待迁移的旧服务列表，写入独立文件后移除"
+    )
+
+
 class Config(BaseModel):
-    #  直接嵌入 Core 配置
+    mcp: MCPConfig = Field(default_factory=MCPConfig, description="MCP 客户端配置")
     core: AmritaCoreConfig = Field(
         default_factory=AmritaCoreConfig,
         description="Amrita Core 原生配置（与 chat 插件共享）。写入时自动同步到 Core 全局单例。",
@@ -646,6 +653,22 @@ class Config(BaseModel):
                 logger.warning(f"迁移内嵌 default_preset 失败: {e!s}")
             data.pop("default_preset")
 
+        # 显式配置优先，避免旧开关覆盖用户主动关闭的 MCP 客户端。
+        for section, key in (("core", "function_config"), ("llm", "tools")):
+            parent = data.get(section)
+            source = parent.get(key) if isinstance(parent, dict) else None
+            if not isinstance(source, dict):
+                continue
+            for old, new in (
+                ("agent_mcp_client_enable", "enabled"),
+                ("agent_mcp_server_scripts", "server_scripts"),
+            ):
+                value = source.pop(old, None)
+                if value is not None:
+                    mcp = data.setdefault("mcp", {})
+                    if isinstance(mcp, dict):
+                        mcp.setdefault(new, value)
+
         if "core" in data:
             #  已迁移的配置也可能残留 1.0 已移除的 hide 开关，一并搬走
             core = data.get("core")
@@ -697,12 +720,6 @@ class Config(BaseModel):
                     "use_minimal_context": tools.pop("use_minimal_context", True),
                     "agent_tool_call_limit": tools.pop("agent_tool_call_limit", 10),
                     "agent_middle_message": tools.pop("agent_middle_message", True),
-                    "agent_mcp_client_enable": tools.pop(
-                        "agent_mcp_client_enable", False
-                    ),
-                    "agent_mcp_server_scripts": tools.pop(
-                        "agent_mcp_server_scripts", []
-                    ),
                 }
                 core_data["function_config"] = {
                     k: v for k, v in func_cfg.items() if v is not None

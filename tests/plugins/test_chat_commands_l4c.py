@@ -370,7 +370,9 @@ def test_l4c_insights_mcp_chatobj_and_session_handlers():
         # 2. mcp stats -d 在群聊拒绝，在私聊走 send_forward_msg(bot, env, ...)
         mcp_matcher = _FakeMatcher()
         with (
-            patch("amrita.plugins.chat.handlers.mcp.list_states", return_value=[]),
+            patch(
+                "amrita.plugins.chat.utils.mcp_boot.store.list_specs", return_value={}
+            ),
             patch(
                 "amrita.plugins.chat.handlers.mcp.ClientManager",
                 return_value=SimpleNamespace(
@@ -390,7 +392,9 @@ def test_l4c_insights_mcp_chatobj_and_session_handlers():
         env_priv = _private_env(platform="telegram", adapter="telegram", user_id="555")
         mcp_matcher2 = _FakeMatcher()
         with (
-            patch("amrita.plugins.chat.handlers.mcp.list_states", return_value=[]),
+            patch(
+                "amrita.plugins.chat.utils.mcp_boot.store.list_specs", return_value={}
+            ),
             patch(
                 "amrita.plugins.chat.handlers.mcp.ClientManager",
                 return_value=SimpleNamespace(

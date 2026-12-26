@@ -41,7 +41,7 @@ def _run_usage(chat: CoreChatObject) -> UniResponseUsage[int] | None:
     会虚高，下一轮的历史管理也会因为读到虚高值而提前触发。
     因此先拷贝再累加。
     """
-    resp = chat._di_resp.response
+    resp = chat.response
     if resp is None or resp.usage is None:
         return None
     return gather_usage(resp.usage.model_copy(), chat._di_resp.extra_usage)
@@ -64,7 +64,7 @@ async def record_usage(
 
     provider 未上报 usage 时只计次、不计 token。
     """
-    if chat._di_resp.response is None:
+    if chat.response is None:
         return
 
     insights = await InsightsModel.get()

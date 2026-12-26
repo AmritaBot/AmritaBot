@@ -134,7 +134,7 @@ def _calculate_load_health() -> float:
     """计算系统负载健康度"""
     try:
         # 获取系统负载
-        load_avg = os.getloadavg()
+        load_avg = psutil.getloadavg()
         load = load_avg[0]  # 1分钟平均负载
 
         # 获取CPU核心数

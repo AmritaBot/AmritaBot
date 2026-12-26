@@ -283,15 +283,38 @@ export interface ChatPrompt {
 export interface ChatPromptsData {
   prompts: { group: ChatPrompt[]; private: ChatPrompt[] };
 }
+export interface McpServerSpec {
+  name: string;
+  transport: "auto" | "stdio" | "sse" | "streamable";
+  command?: string | null;
+  args?: string[];
+  cwd?: string | null;
+  url?: string | null;
+  connection_ttl: number;
+  timeout?: number | null;
+  verify?: boolean | null;
+}
+
+export interface McpServerInput extends McpServerSpec {
+  /** 省略保留原值，null 显式清空 */
+  auth?: string | [string, string] | null;
+  env?: Record<string, string> | null;
+  headers?: Record<string, string> | null;
+}
+
 export interface McpServer {
-  /** 运行时标识：同一脚本重载后不变，删除再添加才会换 */
   id: string;
-  server_script: string;
+  spec: McpServerSpec & {
+    has_auth: boolean;
+    has_env: boolean;
+    has_headers: boolean;
+  };
   tools_count: number;
-  status: "connected" | "disconnected";
+  status: "connected" | "disconnected" | "disabled";
   error: string | null;
 }
 export interface McpServersData {
+  enabled: boolean;
   servers: McpServer[];
 }
 export interface SkillInfo {

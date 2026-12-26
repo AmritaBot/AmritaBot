@@ -113,6 +113,6 @@ class StreamSession:
 
     async def send_final(self) -> None:
         """发送最终响应；钩子可能抛出 NoMessageSendError 静默拦截"""
-        if self._chat._di_resp.response is not None:
+        if self._chat.response is not None:
             with contextlib.suppress(NoMessageSendError):
-                await self._sender.send_final(self._chat._di_resp.response.content)
+                await self._sender.send_final(self._chat.response.content)

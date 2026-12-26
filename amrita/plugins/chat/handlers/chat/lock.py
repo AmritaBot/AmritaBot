@@ -3,7 +3,7 @@
 从原 chat.py 的 match 分支抽出，每种模式一个策略类：
 - single:            锁占用时静默跳过（stop_propagation）
 - single_with_report: 锁占用时 finish 提示用户
-- interactive:       锁占用时把本条消息反向推送给正在运行的 ChatObject
+- interactive:       锁占用时将追问追加到当前会话的收件箱
 - 其他（默认/queue）:  不干预，排队等待
 """
 
@@ -88,10 +88,7 @@ class ReportStrategy(PendingModeStrategy):
 
 
 class InteractiveStrategy(PendingModeStrategy):
-    """interactive：锁占用时通过反向流把本条消息推给正在运行的 ChatObject
-
-    Core 在下一个 Step 边界将其消费为 [peer message] 追加到上下文。
-    """
+    """interactive：连续追问按顺序进入收件箱，避免单槽 offer 覆盖前一条消息。"""
 
     async def _on_locked(
         self,
@@ -108,7 +105,7 @@ class InteractiveStrategy(PendingModeStrategy):
         if running_chat is not None:
             text = event.message.extract_plain_text().strip()
             try:
-                await running_chat.io_stream.send_to_producer(text)
+                running_chat.interaction.push_backlog(text)
             except Exception as e:
                 logger.opt(exception=e, colors=True, raw=True).warning(
                     "推送交互消息失败，已静默丢弃。"
